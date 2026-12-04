@@ -9,7 +9,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
 
@@ -550,37 +549,9 @@ st.markdown(
 )
 
 
-
-TV_TAPE = """<div class="tradingview-widget-container"><div class="tradingview-widget-container__widget"></div>
-<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-ticker-tape.js" async>
-{"symbols":[{"proName":"OANDA:XAUUSD","title":"Gold"},{"proName":"TVC:DXY","title":"DXY"},{"proName":"SP:SPX","title":"S&P 500"},{"proName":"TVC:US10Y","title":"US 10Y"},{"proName":"TVC:USOIL","title":"WTI Oil"}],
-"colorTheme":"dark","isTransparent":true,"displayMode":"adaptive","locale":"en"}
-</script></div>"""
-TV_INT = {"15m": "15", "30m": "30", "1h": "60", "4h": "240"}
-TV_CHART = """<div class="tradingview-widget-container" style="height:680px;width:100%"><div class="tradingview-widget-container__widget" style="height:680px;width:100%"></div>
-<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-{"autosize":true,"symbol":"OANDA:XAUUSD","interval":"15","timezone":"Asia/Kuala_Lumpur","theme":"dark","style":"1","locale":"en",
-"backgroundColor":"rgba(8,13,26,1)","allow_symbol_change":true,"hide_side_toolbar":false,"studies":["RSI@tv-basicstudies"],"support_host":"https://www.tradingview.com"}
-</script></div>"""
-
-# ticker tape
-def tick(label, price, chg):
-    c = "up" if chg > 0.02 else ("dn" if chg < -0.02 else "fl")
-    a = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
-    return f'<span class="tick">{label} <b>{f"{price:,.2f}" if price is not None else "N/A"}</b> <span class="{c}">{a} {chg:+.2f}%</span></span>'
-
-
-body = f'<span class="tick"><span class="live-dot"></span><b>XAUUSD</b> {gp}</span>' + "".join(tick(n.split(" (")[0], i["price"], i["chg_pct"]) for n, i in macro.items())
-components.html(TV_TAPE, height=76)
-
 st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
-mc_a, mc_b = st.columns([1.2, 2])
-tf_pick = mc_a.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
-view_pick = mc_b.radio("View", ["Analysis chart (zones + pullback)", "Live TradingView (real-time)"], horizontal=True, key="view_pick")
-if view_pick.startswith("Analysis"):
-    st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
-else:
-    components.html(TV_CHART.replace('"interval":"15"', '"interval":"%s"' % TV_INT[tf_pick]), height=700)
+tf_pick = st.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
+st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
 
 g1, g2 = st.columns([1, 1.5])
 g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
