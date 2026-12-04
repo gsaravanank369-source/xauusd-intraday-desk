@@ -20,6 +20,11 @@ GRID = "rgba(148,163,184,0.07)"
 PANEL = "rgba(8,13,26,0.72)"
 NOBAR = {"displayModeBar": False}
 
+
+def rgba(hex_color: str, a: float) -> str:
+    h = hex_color.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
 # ============================== STYLING ==============================
 st.markdown(
     """<style>
@@ -364,7 +369,7 @@ def make_macro_chart(series, title, y_label, kind="bar", color=C, target=None, t
                              text=[f"{v:+.1f}" for v in series["value"]], textposition="outside"))
     else:
         fig.add_trace(go.Scatter(x=series["date"], y=series["value"], mode="lines+markers", line=dict(color=color, width=2.4),
-                                 marker=dict(size=6), fill="tozeroy", fillcolor=color + "1f"))
+                                 marker=dict(size=6), fill="tozeroy", fillcolor=rgba(color, 0.12)))
     if target is not None:
         fig.add_hline(y=target, line_dash="dot", line_color=A, annotation_text=target_label, annotation_position="top left")
     base_layout(fig, height, title=title, margin=dict(l=10, r=10, t=44, b=10))
@@ -405,7 +410,7 @@ def sparkline(df, chg=0.0) -> go.Figure:
     if df is not None and not df.empty:
         y = df["Close"].tail(48)
         c = G if chg > 0.02 else (R if chg < -0.02 else "#94a3b8")
-        fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines", line=dict(color=c, width=1.8), fill="tozeroy", fillcolor=c + "22", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines", line=dict(color=c, width=1.8), fill="tozeroy", fillcolor=rgba(c, 0.13), hoverinfo="skip"))
         fig.update_yaxes(range=[y.min() * 0.9995, y.max() * 1.0005])
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
