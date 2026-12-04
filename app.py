@@ -1,212 +1,585 @@
+from __future__ import annotations
+
+import datetime as dt
+import re
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+import requests
 import streamlit as st
+import yfinance as yf
+from plotly.subplots import make_subplots
 
-NOBAR = {"displayModeBar": False}
+st.set_page_config(page_title="XAUUSD Quant & Macro HUD", page_icon="🥇", layout="wide", initial_sidebar_state="expanded")
+
+MYT = ZoneInfo("Asia/Kuala_Lumpur")
+G, R, A, C = "#22c55e", "#ef4444", "#f59e0b", "#38bdf8"
 GRID = "rgba(148,163,184,0.07)"
-FONT = dict(family="Inter, Segoe UI, sans-serif", color="#cbd5e1", size=11)
 PANEL = "rgba(8,13,26,0.72)"
-GREEN, RED, AMBER, CYAN = "#22c55e", "#ef4444", "#f59e0b", "#38bdf8"
+NOBAR = {"displayModeBar": False}
 
-PRO_CSS = """
-<style>
+# ============================== STYLING ==============================
+st.markdown(
+    """<style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@500;700&display=swap');
-html, body, .stApp { font-family: 'Inter', sans-serif; }
-.card-price, .hud-pill, .tick { font-family: 'JetBrains Mono', monospace !important; }
-.stApp::before {
-  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
-  background-image: linear-gradient(rgba(56,189,248,.035) 1px, transparent 1px),
-                    linear-gradient(90deg, rgba(56,189,248,.035) 1px, transparent 1px);
-  background-size: 44px 44px;
-  -webkit-mask-image: radial-gradient(ellipse at 50% 0%, #000 25%, transparent 78%);
-          mask-image: radial-gradient(ellipse at 50% 0%, #000 25%, transparent 78%);
-}
-.live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#22c55e;
-  margin-right:6px; animation: pulse 1.8s infinite; }
+html, body, .stApp { font-family:'Inter',sans-serif; }
+.stApp { background: radial-gradient(circle at 15% 10%, rgba(14,165,233,.10) 0%, transparent 40%),
+  radial-gradient(circle at 85% 15%, rgba(245,158,11,.08) 0%, transparent 40%),
+  linear-gradient(180deg,#050811 0%,#090f1d 100%); color:#e2e8f0; }
+.stApp::before { content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:linear-gradient(rgba(56,189,248,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(56,189,248,.035) 1px,transparent 1px);
+  background-size:44px 44px; -webkit-mask-image:radial-gradient(ellipse at 50% 0%,#000 25%,transparent 78%); mask-image:radial-gradient(ellipse at 50% 0%,#000 25%,transparent 78%); }
+section[data-testid="stSidebar"] { background:linear-gradient(180deg,#070b16 0%,#0b1222 100%); border-right:1px solid rgba(56,189,248,.16); }
+.mono, .card-price, .hud-pill, .tick { font-family:'JetBrains Mono',monospace !important; }
+.hud-header { background:rgba(15,23,42,.65); backdrop-filter:blur(14px); border:1px solid rgba(56,189,248,.22); border-radius:14px;
+  padding:14px 20px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; box-shadow:0 8px 32px rgba(0,0,0,.35); }
+.hud-title { font-size:1.55rem; font-weight:800; background:linear-gradient(90deg,#facc15 0%,#38bdf8 60%,#a855f7 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
+.hud-pill { display:inline-block; padding:4px 11px; border-radius:999px; font-size:.76rem; font-weight:600; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.35); color:#7dd3fc; margin-left:6px; }
+.signal-bull,.signal-bear,.signal-wait { position:relative; overflow:hidden; backdrop-filter:blur(16px); border-radius:16px; padding:20px 24px; margin-bottom:12px; }
+.signal-bull { background:linear-gradient(135deg,rgba(6,78,59,.62),rgba(15,23,42,.85)); border:1px solid rgba(34,197,94,.65); box-shadow:0 0 28px rgba(34,197,94,.18); color:#ecfdf5; }
+.signal-bear { background:linear-gradient(135deg,rgba(127,29,29,.62),rgba(15,23,42,.85)); border:1px solid rgba(239,68,68,.65); box-shadow:0 0 28px rgba(239,68,68,.18); color:#fef2f2; }
+.signal-wait { background:linear-gradient(135deg,rgba(120,53,15,.58),rgba(15,23,42,.85)); border:1px solid rgba(245,158,11,.65); box-shadow:0 0 28px rgba(245,158,11,.15); color:#fffbeb; }
+.signal-bull::after,.signal-bear::after,.signal-wait::after { content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; pointer-events:none;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.07),transparent); animation:sheen 7s ease-in-out infinite; }
+@keyframes sheen { 0%,60%{left:-60%} 100%{left:130%} }
+.glass-card { background:rgba(15,23,42,.62); backdrop-filter:blur(12px); border:1px solid rgba(148,163,184,.18); border-radius:14px; padding:14px 16px; margin-bottom:8px;
+  box-shadow:0 4px 24px rgba(0,0,0,.3), inset 0 1px 0 rgba(255,255,255,.05); transition:border-color .2s; }
+.glass-card:hover { border-color:rgba(56,189,248,.45); }
+.card-label { font-size:.76rem; text-transform:uppercase; letter-spacing:.6px; color:#94a3b8; font-weight:600; }
+.card-price { font-size:1.55rem; font-weight:700; color:#f8fafc; margin:4px 0; }
+.badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:.78rem; font-weight:700; }
+.badge-up { background:rgba(34,197,94,.16); color:#4ade80; border:1px solid rgba(34,197,94,.35); }
+.badge-down { background:rgba(239,68,68,.16); color:#f87171; border:1px solid rgba(239,68,68,.35); }
+.badge-flat { background:rgba(148,163,184,.16); color:#cbd5e1; border:1px solid rgba(148,163,184,.3); }
+.impact-line { font-size:.8rem; color:#cbd5e1; margin-top:8px; }
+.section-title { font-size:1.15rem; font-weight:700; color:#f1f5f9; border-left:3px solid #38bdf8; padding-left:10px; margin:16px 0 10px; }
+.conf-bar-bg { width:160px; height:7px; background:rgba(255,255,255,.12); border-radius:999px; margin:6px 0 0 auto; overflow:hidden; }
+.live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#22c55e; margin-right:6px; animation:pulse 1.8s infinite; }
 @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(34,197,94,.7)} 70%{box-shadow:0 0 0 9px rgba(34,197,94,0)} 100%{box-shadow:0 0 0 0 rgba(34,197,94,0)} }
-.ticker { overflow:hidden; white-space:nowrap; border:1px solid rgba(56,189,248,.2); border-radius:10px;
-  background:rgba(15,23,42,.55); backdrop-filter:blur(10px); padding:8px 0; margin-bottom:12px; }
-.ticker-track { display:inline-block; padding-left:100%; animation: scroll 45s linear infinite; }
-.ticker:hover .ticker-track { animation-play-state: paused; }
-@keyframes scroll { to { transform: translateX(-100%); } }
+.ticker { overflow:hidden; white-space:nowrap; border:1px solid rgba(56,189,248,.2); border-radius:10px; background:rgba(15,23,42,.55); padding:8px 0; margin-bottom:12px; }
+.ticker-track { display:inline-block; padding-left:100%; animation:scroll 45s linear infinite; }
+.ticker:hover .ticker-track { animation-play-state:paused; }
+@keyframes scroll { to { transform:translateX(-100%); } }
 .tick { margin:0 26px; font-size:.82rem; color:#e2e8f0; }
 .up { color:#4ade80; } .dn { color:#f87171; } .fl { color:#94a3b8; }
-.signal-bull::after, .signal-bear::after, .signal-wait::after {
-  content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; pointer-events:none;
-  background: linear-gradient(100deg, transparent, rgba(255,255,255,.07), transparent);
-  animation: sheen 7s ease-in-out infinite; }
-@keyframes sheen { 0%,60%{left:-60%} 100%{left:130%} }
-.glass-card { box-shadow: 0 4px 24px rgba(0,0,0,.3), inset 0 1px 0 rgba(255,255,255,.05); }
-div[data-testid="stPlotlyChart"] { border:1px solid rgba(148,163,184,.14); border-radius:14px; overflow:hidden;
-  box-shadow:0 6px 26px rgba(0,0,0,.35); background:rgba(8,13,26,.5); }
-button[data-baseweb="tab"] { font-weight:600; }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
-</style>
-"""
+div[data-testid="stPlotlyChart"] { border:1px solid rgba(148,163,184,.14); border-radius:14px; overflow:hidden; box-shadow:0 6px 26px rgba(0,0,0,.35); background:rgba(8,13,26,.5); }
+@media (prefers-reduced-motion:reduce) { * { animation:none !important; } }
+</style>""",
+    unsafe_allow_html=True,
+)
 
 
-def inject_pro_css():
-    st.markdown(PRO_CSS, unsafe_allow_html=True)
+# ============================== TIME ==============================
+def get_trading_session(now: dt.datetime) -> str:
+    h = now.hour
+    if 8 <= h < 15:
+        return "Asian Session (Tokyo/SG)"
+    if 15 <= h < 20:
+        return "London Session"
+    if 20 <= h < 24:
+        return "London / NY Overlap (High Volatility)"
+    if 0 <= h < 5:
+        return "New York Session"
+    return "Rollover / Pre-Asian"
 
 
-def _base_layout(fig, height, title=None, margin=None):
-    fig.update_layout(
-        template="plotly_dark", height=height, font=FONT,
-        paper_bgcolor=PANEL, plot_bgcolor="rgba(0,0,0,0)",
-        margin=margin or dict(l=10, r=10, t=50, b=10),
-        hovermode="x unified",
-        hoverlabel=dict(bgcolor="#0b1222", bordercolor="#334155", font=dict(size=11)),
-    )
+# ============================== DATA ==============================
+@st.cache_data(ttl=120)
+def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
+    try:
+        df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False, threads=False)
+        if df is None or df.empty:
+            return pd.DataFrame()
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Open", "High", "Low", "Close"])
+        if df.index.tz is None:
+            df.index = df.index.tz_localize("UTC")
+        df.index = df.index.tz_convert(MYT)
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=120)
+def fetch_live_spot_basis() -> float | None:
+    s, f = fetch_ohlcv("XAUUSD=X", "15m", "1d"), fetch_ohlcv("GC=F", "15m", "1d")
+    if not s.empty and not f.empty:
+        return round(float(s["Close"].iloc[-1]) - float(f["Close"].iloc[-1]), 2)
+    return None
+
+
+@st.cache_data(ttl=120)
+def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
+    d15 = fetch_ohlcv(ticker, "15m", "5d")
+    d30 = fetch_ohlcv(ticker, "30m", "10d")
+    d1h = fetch_ohlcv(ticker, "1h", "30d")
+
+    def shift(df):
+        if df.empty or offset == 0.0:
+            return df
+        out = df.copy()
+        out[["Open", "High", "Low", "Close"]] += offset
+        return out
+
+    d15, d30, d1h = shift(d15), shift(d30), shift(d1h)
+    d4h = pd.DataFrame()
+    if not d1h.empty:
+        d4h = d1h.resample("4h").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Open", "High", "Low", "Close"])
+    return {"15m": d15, "30m": d30, "1h": d1h, "4h": d4h}
+
+
+# name -> (tickers, gold impact if asset trend Bullish, if Bearish)
+MACRO = {
+    "DXY (US Dollar)": (["DX-Y.NYB", "UUP"], "Bearish for Gold", "Bullish for Gold"),
+    "S&P 500": (["^GSPC"], "Bearish (Risk-On)", "Bullish (Risk-Off)"),
+    "US 10Y Yield": (["^TNX"], "Bearish for Gold", "Bullish for Gold"),
+    "WTI Crude Oil": (["CL=F"], "Bullish (Inflation)", "Bearish (Disinflation)"),
+}
+
+
+@st.cache_data(ttl=120)
+def fetch_macro_assets() -> dict:
+    res = {}
+    for name, (tickers, up_imp, dn_imp) in MACRO.items():
+        df, used = pd.DataFrame(), tickers[0]
+        for t in tickers:
+            df = fetch_ohlcv(t, "1h", "10d")
+            if not df.empty and len(df) >= 5:
+                used = t
+                break
+        if df.empty:
+            res[name] = dict(ticker=used, price=None, chg_pct=0.0, trend="Unavailable", gold_impact="Neutral", df=df)
+            continue
+        last = float(df["Close"].iloc[-1])
+        prev = float(df["Close"].iloc[-24]) if len(df) >= 24 else float(df["Close"].iloc[0])
+        chg = (last - prev) / prev * 100 if prev else 0.0
+        ema = df["Close"].ewm(span=20, adjust=False).mean().iloc[-1]
+        trend = "Bullish" if last > ema and chg > 0.05 else ("Bearish" if last < ema and chg < -0.05 else "Neutral")
+        impact = up_imp if trend == "Bullish" else (dn_imp if trend == "Bearish" else "Neutral")
+        res[name] = dict(ticker=used, price=last, chg_pct=chg, trend=trend, gold_impact=impact, df=df)
+    return res
+
+
+@st.cache_data(ttl=1800)
+def fetch_fred_csv(series_id: str) -> pd.DataFrame:
+    try:
+        df = pd.read_csv(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}")
+        df.columns = ["date", "value"]
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df["value"] = pd.to_numeric(df["value"], errors="coerce")
+        return df.dropna().sort_values("date").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=1800)
+def fetch_us_macro_fred() -> dict:
+    payems, unrate = fetch_fred_csv("PAYEMS"), fetch_fred_csv("UNRATE")
+    gdp, pce, cpce = fetch_fred_csv("A191RL1Q225SBEA"), fetch_fred_csv("PCEPI"), fetch_fred_csv("PCEPILFE")
+    out = {}
+    fmt = lambda d: d["date"].iloc[-1].strftime("%Y-%m-%d")
+    if len(payems) >= 3:
+        h = payems.copy()
+        h["change"] = h["value"].diff()
+        h = h.dropna().tail(18).reset_index(drop=True)
+        out["NFP"] = dict(latest=float(h["change"].iloc[-1]), previous=float(h["change"].iloc[-2]), date=fmt(payems),
+                          series=h[["date", "change"]].rename(columns={"change": "value"}))
+    if not unrate.empty:
+        out["UNRATE"] = dict(latest=float(unrate["value"].iloc[-1]), previous=float(unrate["value"].iloc[-2]) if len(unrate) > 1 else None,
+                             date=fmt(unrate), series=unrate.tail(18).reset_index(drop=True))
+    if not gdp.empty:
+        out["GDP"] = dict(latest=float(gdp["value"].iloc[-1]), previous=float(gdp["value"].iloc[-2]) if len(gdp) > 1 else None,
+                          date=fmt(gdp), series=gdp.tail(12).reset_index(drop=True))
+    if len(pce) >= 13:
+        v = pce["value"]
+        out["PCE"] = dict(yoy=(v.iloc[-1] / v.iloc[-13] - 1) * 100, mom=(v.iloc[-1] / v.iloc[-2] - 1) * 100, date=fmt(pce))
+    if len(cpce) >= 14:
+        h = cpce.copy()
+        h["yoy"] = h["value"].pct_change(12) * 100
+        h = h.dropna().tail(18).reset_index(drop=True)
+        v = cpce["value"]
+        out["CORE_PCE"] = dict(yoy=float(h["yoy"].iloc[-1]), mom=(v.iloc[-1] / v.iloc[-2] - 1) * 100, date=fmt(cpce),
+                               series=h[["date", "yoy"]].rename(columns={"yoy": "value"}))
+    return out
+
+
+@st.cache_data(ttl=900)
+def fetch_economic_calendar() -> pd.DataFrame:
+    rows = []
+    try:
+        resp = requests.get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if resp.status_code == 200:
+            for it in resp.json():
+                if it.get("country") == "USD" and it.get("impact") in ("High", "Medium"):
+                    try:
+                        t = pd.to_datetime(it.get("date", "")).tz_convert(MYT).strftime("%Y-%m-%d %I:%M %p MYT")
+                    except Exception:
+                        t = it.get("date", "")
+                    rows.append({"Time (MYT)": t, "Event": it.get("title", ""), "Impact": "🔴 High" if it["impact"] == "High" else "🟠 Medium",
+                                 "Actual": it.get("actual") or "—", "Forecast": it.get("forecast") or "—", "Previous": it.get("previous") or "—"})
+    except Exception:
+        pass
+    return pd.DataFrame(rows)
+
+
+def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
+    d = 180.0
+    if cal.empty:
+        return d, d
+    rows = cal[cal["Event"].str.contains("Non-Farm", case=False, na=False)]
+    if rows.empty:
+        return d, d
+    row = rows.iloc[0]
+
+    def parse(v):
+        m = re.search(r"(-?\d+(?:\.\d+)?)", str(v).replace(",", "")) if v and v != "—" else None
+        return float(m.group(1)) if m else None
+
+    f, a = parse(row.get("Forecast")), parse(row.get("Actual"))
+    f = f if f is not None else d
+    return f, (a if a is not None else f)
+
+
+# ============================== ANALYSIS ==============================
+def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
+    delta = s.diff()
+    gain = delta.clip(lower=0).rolling(n).mean()
+    loss = (-delta.clip(upper=0)).rolling(n).mean()
+    return 100 - 100 / (1 + gain / loss.replace(0, np.nan))
+
+
+def analyze_timeframe(df: pd.DataFrame, tf: str) -> dict:
+    if df.empty or len(df) < 30:
+        return dict(tf=tf, bias="WAIT", score=0, close=None, ema20=None, ema50=None, rsi=None, swing_high=None, swing_low=None,
+                    buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
+    w = df.copy()
+    w["EMA20"] = w["Close"].ewm(span=20, adjust=False).mean()
+    w["EMA50"] = w["Close"].ewm(span=50, adjust=False).mean()
+    w["RSI"] = compute_rsi(w["Close"])
+    close, e20, e50 = float(w["Close"].iloc[-1]), float(w["EMA20"].iloc[-1]), float(w["EMA50"].iloc[-1])
+    rsi = float(w["RSI"].iloc[-1]) if pd.notna(w["RSI"].iloc[-1]) else 50.0
+    rec = w.tail(20)
+    sh, sl = float(rec["High"].max()), float(rec["Low"].min())
+    h1, h0 = w["High"].iloc[-10:].max(), w["High"].iloc[-20:-10].max()
+    l1, l0 = w["Low"].iloc[-10:].min(), w["Low"].iloc[-20:-10].min()
+    structure = "HH / HL (Bullish BOS)" if h1 > h0 and l1 > l0 else ("LH / LL (Bearish BOS)" if h1 < h0 and l1 < l0 else "Range / Consolidation")
+    rng = (rec["High"] - rec["Low"]).replace(0, np.nan)
+    ratio = ((rec["Close"] - rec["Low"]) / rng).fillna(0.5).clip(0, 1)
+    vols = rec["Volume"].replace(0, 1)
+    bv = float((vols * ratio).sum() / vols.sum() * 100)
+
+    score = 40 if close > e20 > e50 else (-40 if close < e20 < e50 else (15 if close > e20 else -15))
+    score += 25 if "Bullish" in structure else (-25 if "Bearish" in structure else 0)
+    score += 20 if 55 <= rsi < 75 else (-20 if 25 < rsi <= 45 else 0)
+    score += 15 if bv >= 55 else (-15 if bv <= 45 else 0)
+    bias = "STRONG BULLISH" if score >= 50 else ("STRONG BEARISH" if score <= -50 else "WAIT")
+    return dict(tf=tf, bias=bias, score=score, close=close, ema20=e20, ema50=e50, rsi=rsi, swing_high=sh, swing_low=sl,
+                buy_vol_pct=bv, structure=structure, df=w)
+
+
+def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
+    weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
+    tech = sum(tfr[k]["score"] * w for k, w in weights.items())
+    sc = lambda name, pts: pts if "Bullish" in macro.get(name, {}).get("gold_impact", "") else (-pts if "Bearish" in macro.get(name, {}).get("gold_impact", "") else 0)
+    macro_score = sc("DXY (US Dollar)", 12) + sc("US 10Y Yield", 10) + sc("WTI Crude Oil", 8)
+    nfp_score = 15 if ("RISE" in nfp_bias or "BULLISH" in nfp_bias) else (-15 if ("FALL" in nfp_bias or "BEARISH" in nfp_bias) else 0)
+    raw = tech * 0.65 + (macro_score + nfp_score) * 0.80
+    conf = min(98, max(20, int(abs(raw) + 35)))
+    s1, s15 = tfr["1h"]["score"], tfr["15m"]["score"]
+    aligned = (s1 > 15 and s15 > 15) or (s1 < -15 and s15 < -15)
+    if raw >= 35 and aligned and conf >= 70:
+        sig, edge, act = "STRONG BULLISH", "BUY BIAS", "LOOK FOR LONGS ON RETEST / DISCOUNT"
+    elif raw <= -35 and aligned and conf >= 70:
+        sig, edge, act = "STRONG BEARISH", "SELL BIAS", "LOOK FOR SHORTS ON RETEST / PREMIUM"
+    elif raw > 12:
+        sig, edge, act = "WAIT", "BUY BIAS", "LOOK FOR LONGS AFTER M15/M5 CONFIRMATION"
+    elif raw < -12:
+        sig, edge, act = "WAIT", "SELL BIAS", "LOOK FOR SHORTS AFTER M15/M5 CONFIRMATION"
+    else:
+        sig, edge, act = "WAIT", "NEUTRAL", "CAPITAL PRESERVATION - NO CLEAR EDGE"
+    return dict(signal=sig, edge=edge, action=act, confidence=conf)
+
+
+# ============================== CHARTS ==============================
+def base_layout(fig, height, title=None, margin=None):
+    fig.update_layout(template="plotly_dark", height=height, font=dict(family="Inter, sans-serif", color="#cbd5e1", size=11),
+                      paper_bgcolor=PANEL, plot_bgcolor="rgba(0,0,0,0)", margin=margin or dict(l=10, r=10, t=50, b=10),
+                      hovermode="x unified", hoverlabel=dict(bgcolor="#0b1222", bordercolor="#334155"))
     if title:
         fig.update_layout(title=dict(text=title, x=0.01, y=0.97, font=dict(size=13.5, color="#f1f5f9")))
     return fig
 
 
-def ticker_html(gold_price, macro_assets):
-    def item(label, price, chg):
-        cls = "up" if chg > 0.02 else ("dn" if chg < -0.02 else "fl")
-        arrow = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
-        p = f"{price:,.2f}" if price is not None else "N/A"
-        return f'<span class="tick">{label} <b>{p}</b> <span class="{cls}">{arrow} {chg:+.2f}%</span></span>'
-
-    parts = ['<span class="tick"><span class="live-dot"></span><b>XAUUSD</b> '
-             f'{"${:,.2f}".format(gold_price) if gold_price else "N/A"}</span>']
-    for name, info in macro_assets.items():
-        parts.append(item(name.split(" (")[0], info["price"], info["chg_pct"]))
-    body = "".join(parts)
-    return f'<div class="ticker"><div class="ticker-track">{body}{body}</div></div>'
-
-
-def confidence_gauge(overall, height=240):
-    sig = overall["signal"]
-    col = GREEN if "BULLISH" in sig else (RED if "BEARISH" in sig else AMBER)
-    fig = go.Figure(go.Indicator(
-        mode="gauge+number", value=overall["confidence"],
-        number=dict(suffix="%", font=dict(size=36, color="#f8fafc", family="JetBrains Mono")),
-        title=dict(text=f"{sig}<br><span style='font-size:.7em;color:#94a3b8'>{overall['edge']}</span>",
-                   font=dict(size=15, color=col)),
-        gauge=dict(
-            axis=dict(range=[0, 100], tickcolor="#475569", tickfont=dict(size=10)),
-            bar=dict(color=col, thickness=0.28), bgcolor="rgba(0,0,0,0)", borderwidth=0,
-            steps=[dict(range=[0, 50], color="rgba(148,163,184,.08)"),
-                   dict(range=[50, 70], color="rgba(245,158,11,.13)"),
-                   dict(range=[70, 100], color="rgba(34,197,94,.15)")],
-            threshold=dict(line=dict(color="#facc15", width=3), thickness=0.8, value=70),
-        ),
-    ))
-    return _base_layout(fig, height, margin=dict(l=20, r=20, t=60, b=10))
-
-
-def mtf_heatmap(tf_analysis, height=240):
-    tfs = ["4h", "1h", "30m", "15m"]
-    cols = ["Trend", "Momentum (RSI)", "Order Flow"]
-    z, text = [], []
-    for tf in tfs:
-        r = tf_analysis[tf]
-        rsi = r["rsi"] if r["rsi"] is not None else 50.0
-        z.append([r["score"], (rsi - 50) * 4, (r["buy_vol_pct"] - 50) * 4])
-        text.append([f"{r['score']:+d}", f"{rsi:.0f}", f"{r['buy_vol_pct']:.0f}% buy"])
-    fig = go.Figure(go.Heatmap(
-        z=z, x=cols, y=[t.upper() for t in tfs], text=text, texttemplate="%{text}",
-        zmin=-100, zmax=100, xgap=4, ygap=4, showscale=False,
-        colorscale=[[0, "#7f1d1d"], [0.5, "#111a2e"], [1, "#14532d"]],
-        hoverinfo="skip", textfont=dict(size=13, family="JetBrains Mono"),
-    ))
-    fig.update_yaxes(autorange="reversed")
-    return _base_layout(fig, height, title="Multi-timeframe confluence", margin=dict(l=10, r=10, t=44, b=10))
-
-
-def sparkline(df, chg=0.0, height=60):
-    fig = go.Figure()
-    if df is not None and not df.empty:
-        y = df["Close"].tail(48)
-        c = GREEN if chg > 0.02 else (RED if chg < -0.02 else "#94a3b8")
-        fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines", line=dict(color=c, width=1.8),
-                                 fill="tozeroy", fillcolor=c.replace("#", "#") + "22", hoverinfo="skip"))
-        fig.update_yaxes(range=[y.min() * 0.9995, y.max() * 1.0005])
-    fig.update_xaxes(visible=False)
-    fig.update_yaxes(visible=False)
-    fig.update_layout(height=height, margin=dict(l=0, r=0, t=0, b=0), showlegend=False,
-                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
-    return fig
-
-
-def pro_tf_chart(tf_res, height=520):
-    df = tf_res.get("df", pd.DataFrame())
-    tf = tf_res["tf"].upper()
+def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
+    df, tf = res.get("df"), res["tf"].upper()
     if df is None or df.empty:
-        return _base_layout(go.Figure(), 300, title=f"XAUUSD {tf} - no data")
-
+        return base_layout(go.Figure(), 300, title=f"XAUUSD {tf} - no data")
     d = df.copy()
-    ma = d["Close"].rolling(20).mean()
-    sd = d["Close"].rolling(20).std()
+    ma, sd = d["Close"].rolling(20).mean(), d["Close"].rolling(20).std()
     d["BBU"], d["BBL"] = ma + 2 * sd, ma - 2 * sd
-    tr = pd.concat([d["High"] - d["Low"], (d["High"] - d["Close"].shift()).abs(),
-                    (d["Low"] - d["Close"].shift()).abs()], axis=1).max(axis=1)
-    atr = float(tr.rolling(14).mean().iloc[-1]) if len(d) > 14 else 0.0
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - d["Close"].shift()).abs(), (d["Low"] - d["Close"].shift()).abs()], axis=1).max(axis=1)
+    atr = float(tr.rolling(14).mean().iloc[-1])
+    z = max(atr * 0.35 if pd.notna(atr) else 0, 0.01)
     p = d.tail(90)
     x = p.index
-
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025,
-                        row_heights=[0.66, 0.14, 0.20])
-
-    # Bollinger cloud
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.66, 0.14, 0.20])
     fig.add_trace(go.Scatter(x=x, y=p["BBU"], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=p["BBL"], line=dict(width=0), fill="tonexty",
-                             fillcolor="rgba(168,85,247,0.07)", name="Bollinger", hoverinfo="skip"), row=1, col=1)
-
-    fig.add_trace(go.Candlestick(
-        x=x, open=p["Open"], high=p["High"], low=p["Low"], close=p["Close"], name="XAUUSD",
-        increasing=dict(line=dict(color=GREEN, width=1), fillcolor="rgba(34,197,94,0.85)"),
-        decreasing=dict(line=dict(color=RED, width=1), fillcolor="rgba(239,68,68,0.85)")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=p["BBL"], line=dict(width=0), fill="tonexty", fillcolor="rgba(168,85,247,0.07)", name="Bollinger", hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Candlestick(x=x, open=p["Open"], high=p["High"], low=p["Low"], close=p["Close"], name="XAUUSD",
+                                 increasing=dict(line=dict(color=G, width=1), fillcolor="rgba(34,197,94,0.85)"),
+                                 decreasing=dict(line=dict(color=R, width=1), fillcolor="rgba(239,68,68,0.85)")), row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["EMA20"], name="EMA 20", line=dict(color="#facc15", width=1.4)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=p["EMA50"], name="EMA 50", line=dict(color=CYAN, width=1.4)), row=1, col=1)
-
-    # ATR-based supply / demand zones around MLSR levels
-    z = max(atr * 0.35, 0.01)
-    if tf_res["swing_high"] is not None:
-        fig.add_hrect(y0=tf_res["swing_high"] - z, y1=tf_res["swing_high"] + z, fillcolor="rgba(239,68,68,0.12)",
-                      line_width=0, row=1, col=1, annotation_text="SUPPLY", annotation_position="top left",
-                      annotation_font=dict(size=9, color="#f87171"))
-    if tf_res["swing_low"] is not None:
-        fig.add_hrect(y0=tf_res["swing_low"] - z, y1=tf_res["swing_low"] + z, fillcolor="rgba(34,197,94,0.12)",
-                      line_width=0, row=1, col=1, annotation_text="DEMAND", annotation_position="bottom left",
-                      annotation_font=dict(size=9, color="#4ade80"))
-
-    # Last price tag
+    fig.add_trace(go.Scatter(x=x, y=p["EMA50"], name="EMA 50", line=dict(color=C, width=1.4)), row=1, col=1)
+    fig.add_hrect(y0=res["swing_high"] - z, y1=res["swing_high"] + z, fillcolor="rgba(239,68,68,0.12)", line_width=0, row=1, col=1,
+                  annotation_text="SUPPLY", annotation_position="top left", annotation_font=dict(size=9, color="#f87171"))
+    fig.add_hrect(y0=res["swing_low"] - z, y1=res["swing_low"] + z, fillcolor="rgba(34,197,94,0.12)", line_width=0, row=1, col=1,
+                  annotation_text="DEMAND", annotation_position="bottom left", annotation_font=dict(size=9, color="#4ade80"))
     last, first = float(p["Close"].iloc[-1]), float(p["Open"].iloc[0])
-    tag = GREEN if last >= first else RED
+    tag = G if last >= first else R
     fig.add_hline(y=last, line=dict(color=tag, width=1, dash="dash"), row=1, col=1)
-    fig.add_annotation(xref="paper", yref="y", x=1.0, y=last, text=f"<b>{last:,.2f}</b>", showarrow=False,
-                       xanchor="left", bgcolor=tag, font=dict(color="#04110a", size=11), borderpad=3)
-
-    # Volume
-    vc = [GREEN if c >= o else RED for o, c in zip(p["Open"], p["Close"])]
-    fig.add_trace(go.Bar(x=x, y=p["Volume"], marker_color=vc, opacity=0.6, name="Volume"), row=2, col=1)
-
-    # RSI
-    fig.add_trace(go.Scatter(x=x, y=p["RSI"], name="RSI 14", line=dict(color="#a78bfa", width=1.6),
-                             fill="tozeroy", fillcolor="rgba(167,139,250,0.07)"), row=3, col=1)
+    fig.add_annotation(xref="paper", yref="y", x=1.0, y=last, text=f"<b>{last:,.2f}</b>", showarrow=False, xanchor="left",
+                       bgcolor=tag, font=dict(color="#04110a", size=11), borderpad=3)
+    fig.add_trace(go.Bar(x=x, y=p["Volume"], marker_color=[G if c >= o else R for o, c in zip(p["Open"], p["Close"])], opacity=0.6, name="Volume"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=x, y=p["RSI"], name="RSI 14", line=dict(color="#a78bfa", width=1.6), fill="tozeroy", fillcolor="rgba(167,139,250,0.07)"), row=3, col=1)
     fig.add_hrect(y0=70, y1=100, fillcolor="rgba(239,68,68,0.07)", line_width=0, row=3, col=1)
     fig.add_hrect(y0=0, y1=30, fillcolor="rgba(34,197,94,0.07)", line_width=0, row=3, col=1)
-    fig.add_hline(y=50, line=dict(color="rgba(148,163,184,.3)", width=1, dash="dot"), row=3, col=1)
-
-    rsi = tf_res["rsi"] or 50
-    _base_layout(fig, height, title=f"XAUUSD {tf}  |  {tf_res['bias']}  |  RSI {rsi:.1f}  |  {tf_res['structure']}",
-                 margin=dict(l=10, r=64, t=52, b=10))
-    fig.update_layout(xaxis_rangeslider_visible=False, showlegend=True,
-                      legend=dict(orientation="h", y=1.03, x=1, xanchor="right", font=dict(size=10)))
-    fig.update_xaxes(gridcolor=GRID, tickformat="%I:%M %p<br>%b %d", showspikes=True, spikecolor="#475569",
-                     spikethickness=1, spikemode="across", rangebreaks=[dict(bounds=["sat", "mon"])])
-    fig.update_yaxes(gridcolor=GRID, showspikes=True, spikecolor="#475569", spikethickness=1)
+    base_layout(fig, height, title=f"XAUUSD {tf}  |  {res['bias']}  |  RSI {res['rsi']:.1f}  |  {res['structure']}", margin=dict(l=10, r=64, t=52, b=10))
+    fig.update_layout(xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.03, x=1, xanchor="right", font=dict(size=10)))
+    fig.update_xaxes(gridcolor=GRID, tickformat="%I:%M %p<br>%b %d", showspikes=True, spikecolor="#475569", spikethickness=1,
+                     spikemode="across", rangebreaks=[dict(bounds=["sat", "mon"])])
+    fig.update_yaxes(gridcolor=GRID)
     fig.update_yaxes(range=[0, 100], tickvals=[30, 50, 70], row=3, col=1)
     return fig
 
 
-def render_command_row(overall, tf_analysis):
-    """Gauge + confluence heatmap, side by side."""
-    c1, c2 = st.columns([1, 1.5])
-    c1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
-    c2.plotly_chart(mtf_heatmap(tf_analysis), use_container_width=True, config=NOBAR)
+def make_macro_chart(series, title, y_label, kind="bar", color=C, target=None, target_label="", height=290):
+    fig = go.Figure()
+    if series is None or len(series) == 0:
+        return base_layout(fig, height, title=f"{title} - no data")
+    if kind == "bar":
+        fig.add_trace(go.Bar(x=series["date"], y=series["value"], marker_color=[G if v >= 0 else R for v in series["value"]],
+                             text=[f"{v:+.1f}" for v in series["value"]], textposition="outside"))
+    else:
+        fig.add_trace(go.Scatter(x=series["date"], y=series["value"], mode="lines+markers", line=dict(color=color, width=2.4),
+                                 marker=dict(size=6), fill="tozeroy", fillcolor=color + "1f"))
+    if target is not None:
+        fig.add_hline(y=target, line_dash="dot", line_color=A, annotation_text=target_label, annotation_position="top left")
+    base_layout(fig, height, title=title, margin=dict(l=10, r=10, t=44, b=10))
+    fig.update_layout(showlegend=False, yaxis_title=y_label, hovermode="closest")
+    fig.update_xaxes(gridcolor=GRID)
+    fig.update_yaxes(gridcolor=GRID)
+    return fig
+
+
+def confidence_gauge(o: dict) -> go.Figure:
+    col = G if "BULLISH" in o["signal"] else (R if "BEARISH" in o["signal"] else A)
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number", value=o["confidence"], number=dict(suffix="%", font=dict(size=36, color="#f8fafc")),
+        title=dict(text=f"{o['signal']}<br><span style='font-size:.7em;color:#94a3b8'>{o['edge']}</span>", font=dict(size=15, color=col)),
+        gauge=dict(axis=dict(range=[0, 100], tickcolor="#475569"), bar=dict(color=col, thickness=0.28), bgcolor="rgba(0,0,0,0)", borderwidth=0,
+                   steps=[dict(range=[0, 50], color="rgba(148,163,184,.08)"), dict(range=[50, 70], color="rgba(245,158,11,.13)"), dict(range=[70, 100], color="rgba(34,197,94,.15)")],
+                   threshold=dict(line=dict(color="#facc15", width=3), thickness=0.8, value=70))))
+    return base_layout(fig, 240, margin=dict(l=20, r=20, t=60, b=10))
+
+
+def mtf_heatmap(tfr: dict) -> go.Figure:
+    tfs = ["4h", "1h", "30m", "15m"]
+    z, txt = [], []
+    for t in tfs:
+        r = tfr[t]
+        rsi = r["rsi"] if r["rsi"] is not None else 50.0
+        z.append([r["score"], (rsi - 50) * 4, (r["buy_vol_pct"] - 50) * 4])
+        txt.append([f"{r['score']:+d}", f"{rsi:.0f}", f"{r['buy_vol_pct']:.0f}% buy"])
+    fig = go.Figure(go.Heatmap(z=z, x=["Trend", "Momentum (RSI)", "Order Flow"], y=[t.upper() for t in tfs], text=txt, texttemplate="%{text}",
+                               zmin=-100, zmax=100, xgap=4, ygap=4, showscale=False, hoverinfo="skip",
+                               colorscale=[[0, "#7f1d1d"], [0.5, "#111a2e"], [1, "#14532d"]], textfont=dict(size=13)))
+    fig.update_yaxes(autorange="reversed")
+    return base_layout(fig, 240, title="Multi-timeframe confluence", margin=dict(l=10, r=10, t=44, b=10))
+
+
+def sparkline(df, chg=0.0) -> go.Figure:
+    fig = go.Figure()
+    if df is not None and not df.empty:
+        y = df["Close"].tail(48)
+        c = G if chg > 0.02 else (R if chg < -0.02 else "#94a3b8")
+        fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines", line=dict(color=c, width=1.8), fill="tozeroy", fillcolor=c + "22", hoverinfo="skip"))
+        fig.update_yaxes(range=[y.min() * 0.9995, y.max() * 1.0005])
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False)
+    fig.update_layout(height=60, margin=dict(l=0, r=0, t=0, b=0), showlegend=False, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    return fig
+
+
+# ============================== SIDEBAR ==============================
+econ_cal = fetch_economic_calendar()
+cal_f, cal_a = extract_nfp_from_calendar(econ_cal)
+live_basis = fetch_live_spot_basis()
+
+with st.sidebar:
+    st.title("⚡ Desk Controls")
+    st.caption("100% Open-Source • Zero API Keys")
+    gold_source = st.selectbox("Gold Feed (Yahoo Finance)", ["GC=F", "XAUUSD=X"], index=0,
+                               help="GC=F has reliable intraday volume; XAUUSD=X is a Spot FX proxy.")
+    auto_sync, manual_offset = False, 0.0
+    if gold_source == "GC=F":
+        auto_sync = st.checkbox("Auto-Sync GC=F to Spot (XAUUSD=X)", value=False,
+                                help=f"Shifts GC=F by the live Spot-Futures spread ({live_basis:+.2f} USD)." if live_basis is not None else "Shifts GC=F to Spot.")
+        if not auto_sync:
+            manual_offset = st.number_input("OANDA Spot Offset ($)", value=0.00, step=0.50, format="%.2f",
+                                            help="Enter -24.80 if GC=F is $24.80 above your OANDA price.")
+    active_offset = (live_basis or 0.0) if (gold_source == "GC=F" and auto_sync) else manual_offset
+    if st.button("🔄 Refresh All Live Data", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    st.divider()
+    st.subheader("📅 NFP Forecast Simulator")
+    st.caption("Rule: NFP Weak → Gold Rise | NFP Strong → Gold Fall")
+    nfp_f = st.number_input("NFP Forecast (K jobs)", value=float(cal_f), step=5.0)
+    nfp_a = st.number_input("NFP Actual / Expected (K jobs)", value=float(cal_a), step=5.0)
+    use_nfp = st.checkbox("Apply NFP Forecast Bias to Signal", value=True)
+    diff = nfp_a - nfp_f
+    if not use_nfp or abs(diff) < 10:
+        nfp_bias = "NEUTRAL (In-Line)"
+    elif diff < 0:
+        nfp_bias = "NFP WEAK → GOLD RISE (BULLISH)"
+    else:
+        nfp_bias = "NFP STRONG → GOLD FALL (BEARISH)"
+    st.info(f"**NFP Bias:** {nfp_bias}")
+
+# ============================== LOAD ==============================
+now = dt.datetime.now(MYT)
+try:
+    with st.spinner("Syncing XAUUSD, macro assets & US economic data..."):
+        tf_raw = fetch_xauusd_timeframes(gold_source, active_offset)
+        if tf_raw["15m"].empty and gold_source == "GC=F":
+            tf_raw = fetch_xauusd_timeframes("XAUUSD=X", 0.0)
+        tfa = {k: analyze_timeframe(v, k) for k, v in tf_raw.items()}
+        macro = fetch_macro_assets()
+        fred = fetch_us_macro_fred()
+        overall = compute_overall_prediction(tfa, macro, nfp_bias)
+except Exception as e:
+    st.error(f"Data load failed: {e}")
+    st.stop()
+
+# ============================== HEADER + BANNER ==============================
+offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
+st.markdown(
+    f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
+    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • 12-Hour Malaysia Time (MYT)</div></div>'
+    f'<div><span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M %p MYT")}</span><span class="hud-pill">⚡ {get_trading_session(now)}</span>'
+    f'<span class="hud-pill">📡 {gold_source}</span>{offset_pill}</div></div>',
+    unsafe_allow_html=True,
+)
+
+sig = overall["signal"]
+cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
+barc = G if "BULLISH" in sig else (R if "BEARISH" in sig else A)
+gold_price = tfa["15m"]["close"]
+gp = f"${gold_price:,.2f}" if gold_price else "N/A"
+st.markdown(
+    f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
+    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE</div>'
+    f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
+    f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div></div>'
+    f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
+    f'<div class="mono" style="font-size:2rem;font-weight:700;">{gp}</div>'
+    f'<div style="font-size:.92rem;margin-top:2px;">Confidence: <b>{overall["confidence"]}%</b></div>'
+    f'<div class="conf-bar-bg"><div style="width:{overall["confidence"]}%;height:100%;background:{barc};border-radius:999px;"></div></div></div></div></div>',
+    unsafe_allow_html=True,
+)
+
+
+# ticker tape
+def tick(label, price, chg):
+    c = "up" if chg > 0.02 else ("dn" if chg < -0.02 else "fl")
+    a = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
+    return f'<span class="tick">{label} <b>{f"{price:,.2f}" if price is not None else "N/A"}</b> <span class="{c}">{a} {chg:+.2f}%</span></span>'
+
+
+body = f'<span class="tick"><span class="live-dot"></span><b>XAUUSD</b> {gp}</span>' + "".join(tick(n.split(" (")[0], i["price"], i["chg_pct"]) for n, i in macro.items())
+st.markdown(f'<div class="ticker"><div class="ticker-track">{body}{body}</div></div>', unsafe_allow_html=True)
+
+g1, g2 = st.columns([1, 1.5])
+g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
+g2.plotly_chart(mtf_heatmap(tfa), use_container_width=True, config=NOBAR)
+
+# ============================== INTERMARKET ==============================
+st.markdown('<div class="section-title">🌍 Intermarket Drivers: DXY • S&amp;P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
+for col, (name, info) in zip(st.columns(4), macro.items()):
+    chg = info["chg_pct"]
+    bc = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
+    ar = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
+    pv = f"{info['price']:,.2f}" if info["price"] is not None else "N/A"
+    with col:
+        st.markdown(
+            f'<div class="glass-card"><div class="card-label">{name} ({info["ticker"]})</div><div class="card-price">{pv}</div>'
+            f'<span class="badge {bc}">{ar} {chg:+.2f}%</span>'
+            f'<div class="impact-line">Trend: <b>{info["trend"]}</b> → <b>{info["gold_impact"]}</b></div></div>',
+            unsafe_allow_html=True,
+        )
+        st.plotly_chart(sparkline(info["df"], chg), use_container_width=True, config=NOBAR)
+
+# ============================== US MACRO ==============================
+st.markdown('<div class="section-title">🇺🇸 US Macro Desk: NFP Forecast &amp; Economics (GDP • PCE • NFP)</div>', unsafe_allow_html=True)
+nfp, unr, gdp, pce, cpce = (fred.get(k, {}) for k in ("NFP", "UNRATE", "GDP", "PCE", "CORE_PCE"))
+
+
+def mcard(label, main, sub):
+    return f'<div class="glass-card"><div class="card-label">{label}</div><div class="card-price">{main}</div><span class="badge badge-flat">{sub}</span></div>'
+
+
+def prev_txt(d, f):
+    return f"Prev: {f.format(d['previous'])}" if d and d.get("previous") is not None else "Prev: N/A"
+
+
+left, right = st.columns([1.05, 1.45])
+with left:
+    st.markdown("##### 📌 NFP Playbook & Latest Release")
+    st.success("**NFP WEAK** (Actual < Forecast) → **GOLD RISE (Bullish XAUUSD)**")
+    st.error("**NFP STRONG** (Actual > Forecast) → **GOLD FALL (Bearish XAUUSD)**")
+    m1, m2 = st.columns(2)
+    m1.markdown(mcard("US NFP (PAYEMS Change)", f"{nfp['latest']:+,.0f}K" if nfp else "N/A", prev_txt(nfp, "{:+,.0f}K"))
+                + mcard("US Real GDP (QoQ Ann.)", f"{gdp['latest']:.1f}%" if gdp else "N/A", prev_txt(gdp, "{:.1f}%")), unsafe_allow_html=True)
+    m2.markdown(mcard("US Unemployment Rate", f"{unr['latest']:.1f}%" if unr else "N/A", prev_txt(unr, "{:.1f}%"))
+                + mcard("US Core PCE Inflation", f"{cpce['yoy']:.2f}% YoY" if cpce else "N/A", f"{cpce['mom']:+.2f}% MoM" if cpce else "N/A"), unsafe_allow_html=True)
+    if pce:
+        st.caption(f"Headline PCE: **{pce['yoy']:.2f}% YoY** ({pce['mom']:+.2f}% MoM) • FRED updated: {nfp.get('date', 'N/A')} (NFP), {gdp.get('date', 'N/A')} (GDP), {pce['date']} (PCE)")
+with right:
+    st.markdown("##### 🗓️ Live US Economic Calendar (12-Hour MYT)")
+    if not econ_cal.empty:
+        st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=345)
+    else:
+        st.warning("Public weekly calendar feed unavailable or rate-limited. FRED data on the left remains live.")
+
+st.markdown("##### 📈 US Macro Trend Charts")
+c1, c2 = st.columns(2)
+with c1:
+    st.plotly_chart(make_macro_chart(nfp.get("series"), f"US NFP Monthly Change • {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change", "Jobs (K)", "bar"), use_container_width=True, config=NOBAR)
+    st.plotly_chart(make_macro_chart(unr.get("series"), f"US Unemployment Rate • {unr['latest']:.1f}%" if unr else "US Unemployment Rate", "%", "line"), use_container_width=True, config=NOBAR)
+with c2:
+    st.plotly_chart(make_macro_chart(gdp.get("series"), f"US Real GDP Growth (QoQ Ann.) • {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth", "GDP %", "bar"), use_container_width=True, config=NOBAR)
+    st.plotly_chart(make_macro_chart(cpce.get("series"), f"US Core PCE (YoY) • {cpce['yoy']:.2f}%" if cpce else "US Core PCE", "%", "line", "#facc15", 2.0, "Fed Target 2.0%"), use_container_width=True, config=NOBAR)
+
+# ============================== MULTI-TIMEFRAME ==============================
+st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
+rows = []
+for t in ["4h", "1h", "30m", "15m"]:
+    r = tfa[t]
+    rows.append({"Timeframe": t.upper(), "Prediction": r["bias"], "Structure": r["structure"], "RSI (14)": f"{r['rsi']:.1f}" if r["rsi"] is not None else "N/A",
+                 "Buy Vol %": f"{r['buy_vol_pct']:.1f}%", "MLSR Resistance": f"{r['swing_high']:.2f}" if r["swing_high"] is not None else "N/A",
+                 "MLSR Support": f"{r['swing_low']:.2f}" if r["swing_low"] is not None else "N/A"})
+st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+if st.radio("Chart Layout", ["Grid (all 4)", "Tabs"], horizontal=True) == "Grid (all 4)":
+    a, b = st.columns(2)
+    for col, tf in ((a, "15m"), (b, "30m"), (a, "1h"), (b, "4h")):
+        col.plotly_chart(make_tf_chart(tfa[tf], 460), use_container_width=True)
+else:
+    for tab, tf in zip(st.tabs(["15m Setup", "30m Structure", "1h Directional Bias", "4h Market Context"]), ["15m", "30m", "1h", "4h"]):
+        with tab:
+            st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
+
+st.caption("For educational use only. Not financial advice. Data: Yahoo Finance, FRED, ForexFactory public feed.")
