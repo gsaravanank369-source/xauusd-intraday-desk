@@ -197,15 +197,20 @@ def fetch_macro_assets() -> dict:
             continue
 
         last = float(df["Close"].iloc[-1])
-
-        # Group by US trading date so stocks/yields (^GSPC, ^TNX) compare against yesterday's real close
         ny_dates = df.index.tz_convert(ny_tz).date
         daily_closes = df.groupby(ny_dates)["Close"].last()
         prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
 
         chg = (last - prev) / prev * 100 if prev else 0.0
-        ema = df["Close"].ewm(span=33, adjust=False).mean().iloc[-1]
-        trend = "Bullish" if last > ema and chg > 0.05 else ("Bearish" if last < ema and chg < -0.05 else "Neutral")
+        ema = float(df["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
+
+        if chg >= 0.25 or (last > ema and chg > 0.03):
+            trend = "Bullish"
+        elif chg <= -0.25 or (last < ema and chg < -0.03):
+            trend = "Bearish"
+        else:
+            trend = "Neutral"
+
         impact = up_imp if trend == "Bullish" else (dn_imp if trend == "Bearish" else "Neutral")
         res[name] = dict(ticker=used, price=last, chg_pct=chg, trend=trend, gold_impact=impact, df=df)
     return res
@@ -291,7 +296,7 @@ def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
     return f, (a if a is not None else f)
 
 
-# ============================== ANALYSIS (NON-REPAINTING + IMBALANCE ZONES) ==============================
+# ============================== ANALYSIS (NON-REPAINTING + 5-PILLAR CONFIRMATION) ==============================
 def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
     delta = s.diff()
     gain = delta.clip(lower=0).rolling(n).mean()
@@ -299,24 +304,36 @@ def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
     return 100 - 100 / (1 + gain / loss.replace(0, np.nan))
 
 
-def find_confirmed_swings(df: pd.DataFrame, order: int = 5) -> tuple[float, float, pd.Timestamp, pd.Timestamp]:
-    """Finds the most recent confirmed Resistance (swing high) and Support (swing low) without repainting."""
-    highs = df["High"].values
-    lows = df["Low"].values
-    idx = df.index
+def find_confirmed_swings(df: pd.DataFrame, order: int = 5, lookback: int = 120) -> tuple[float, float, pd.Timestamp, pd.Timestamp]:
+    """
+    Finds the nearest unbroken confirmed Resistance (above current close) and
+    Support (below current close) using non-repainting closed pivots.
+    """
+    sub = df.tail(lookback)
+    highs = sub["High"].values
+    lows = sub["Low"].values
+    idx = sub.index
+    curr_close = float(sub["Close"].iloc[-1])
 
-    res_lvl, res_idx = float(df["High"].iloc[-1]), idx[-1]
-    sup_lvl, sup_idx = float(df["Low"].iloc[-1]), idx[-1]
+    res_lvl, res_idx = None, idx[-1]
+    sup_lvl, sup_idx = None, idx[-1]
 
-    for i in range(len(df) - 1 - order, order - 1, -1):
-        if highs[i] == max(highs[i - order : i + order + 1]):
+    for i in range(len(sub) - 1 - order, order - 1, -1):
+        if highs[i] == max(highs[i - order : i + order + 1]) and highs[i] > curr_close:
             res_lvl, res_idx = float(highs[i]), idx[i]
             break
 
-    for i in range(len(df) - 1 - order, order - 1, -1):
-        if lows[i] == min(lows[i - order : i + order + 1]):
+    for i in range(len(sub) - 1 - order, order - 1, -1):
+        if lows[i] == min(lows[i - order : i + order + 1]) and lows[i] < curr_close:
             sup_lvl, sup_idx = float(lows[i]), idx[i]
             break
+
+    if res_lvl is None:
+        max_pos = int(np.argmax(highs))
+        res_lvl, res_idx = float(highs[max_pos]), idx[max_pos]
+    if sup_lvl is None:
+        min_pos = int(np.argmin(lows))
+        sup_lvl, sup_idx = float(lows[min_pos]), idx[min_pos]
 
     return res_lvl, sup_lvl, res_idx, sup_idx
 
@@ -327,6 +344,7 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
       - OPEN: Price has not yet mitigated the imbalance.
       - SWEPT: Price wicked beyond the far edge of the imbalance, then closed back inside/beyond (liquidity sweep).
       - FILLED: Price closed completely through the imbalance zone (full mitigation).
+    Expires stale swept/filled imbalances (>30 bars) so only fresh pullback zones stay visible.
     """
     if len(df) < 15:
         return []
@@ -336,11 +354,11 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
     lows = sub["Low"].values
     closes = sub["Close"].values
     idx = sub.index
+    n = len(sub)
     min_gap = max(atr * 0.15, 0.05)
 
     zones = []
-    # Iterate through closed 3-candle sequences: [i-2, i-1, i]
-    for i in range(2, len(sub)):
+    for i in range(2, n):
         # Bullish Imbalance (BISI): Candle[i].Low > Candle[i-2].High
         if lows[i] > highs[i - 2] and (lows[i] - highs[i - 2]) >= min_gap:
             top = float(lows[i])
@@ -348,15 +366,21 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
             start_ts = idx[i - 1]
             status = "OPEN"
             event_ts = None
+            event_bar = None
 
-            for j in range(i + 1, len(sub)):
+            for j in range(i + 1, n):
                 if closes[j] < bottom:
                     status = "FILLED"
                     event_ts = idx[j]
+                    event_bar = j
                     break
                 elif lows[j] < bottom and closes[j] >= bottom:
                     status = "SWEPT"
                     event_ts = idx[j]
+                    event_bar = j
+
+            if status in ("SWEPT", "FILLED") and event_bar is not None and (n - 1 - event_bar) > 30:
+                continue
 
             zones.append({
                 "type": "BULL_FVG",
@@ -375,15 +399,21 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
             start_ts = idx[i - 1]
             status = "OPEN"
             event_ts = None
+            event_bar = None
 
-            for j in range(i + 1, len(sub)):
+            for j in range(i + 1, n):
                 if closes[j] > top:
                     status = "FILLED"
                     event_ts = idx[j]
+                    event_bar = j
                     break
                 elif highs[j] > top and closes[j] <= top:
                     status = "SWEPT"
                     event_ts = idx[j]
+                    event_bar = j
+
+            if status in ("SWEPT", "FILLED") and event_bar is not None and (n - 1 - event_bar) > 30:
+                continue
 
             zones.append({
                 "type": "BEAR_FVG",
@@ -395,7 +425,6 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
                 "event_ts": event_ts,
             })
 
-    # Prioritize active OPEN and SWEPT zones, plus the most recent FILLED zones
     active = [z for z in zones if z["status"] in ("OPEN", "SWEPT")][-4:]
     filled = [z for z in zones if z["status"] == "FILLED"][-2:]
     return active + filled
@@ -405,10 +434,10 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     if df.empty or len(df) < 35:
         return dict(tf=tf, bias="WAIT", score=0, close=None, ema33=None, ema200=None, rsi=None,
                     resistance=None, support=None, res_idx=None, sup_idx=None,
-                    imbalances=[], fvg_summary="No Data",
+                    imbalances=[], fvg_summary="No Data", fvg_confluence=0,
                     buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
 
-    # Use only CLOSED candles to prevent mid-bar repainting
+    # Closed candles only to prevent mid-bar repainting
     w = df.iloc[:-1].copy()
     w["EMA33"] = w["Close"].ewm(span=33, adjust=False).mean()
     w["EMA200"] = w["Close"].ewm(span=200, adjust=False).mean()
@@ -422,15 +451,21 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     e200 = float(w["EMA200"].iloc[-1])
     rsi = float(w["RSI"].iloc[-1]) if pd.notna(w["RSI"].iloc[-1]) else 50.0
 
-    # Confirmed non-repainting Resistance & Support pivots
-    res_lvl, sup_lvl, res_idx, sup_idx = find_confirmed_swings(w, order=pivot_order)
+    res_lvl, sup_lvl, res_idx, sup_idx = find_confirmed_swings(w, order=pivot_order, lookback=120)
 
-    # Imbalance (FVG) Sweep / Fill detection
     imbalances = detect_imbalances(w, atr=atr, lookback=90)
+    fvg_confluence = 0
     if imbalances:
         latest_fvg = imbalances[-1]
         fvg_dir = "Bull FVG" if latest_fvg["type"] == "BULL_FVG" else "Bear FVG"
         fvg_summary = f"{fvg_dir} ({latest_fvg['status']})"
+
+        for z in imbalances:
+            if z["status"] in ("OPEN", "SWEPT"):
+                if z["type"] == "BULL_FVG" and close >= z["bottom"]:
+                    fvg_confluence = 15 if z["status"] == "SWEPT" else 10
+                elif z["type"] == "BEAR_FVG" and close <= z["top"]:
+                    fvg_confluence = -15 if z["status"] == "SWEPT" else -10
     else:
         fvg_summary = "None"
 
@@ -444,14 +479,13 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     vols = rec["Volume"].replace(0, 1)
     bv = float((vols * ratio).sum() / vols.sum() * 100)
 
-    # Trend scoring based on EMA 33 & EMA 200
-    score = 40 if close > e33 > e200 else (-40 if close < e33 < e200 else (15 if close > e33 else -15))
-    score += 25 if "Bullish" in structure else (-25 if "Bearish" in structure else 0)
-    score += 20 if 55 <= rsi < 75 else (-20 if 25 < rsi <= 45 else 0)
+    score = 35 if close > e33 > e200 else (-35 if close < e33 < e200 else (12 if close > e33 else -12))
+    score += 20 if "Bullish" in structure else (-20 if "Bearish" in structure else 0)
+    score += 15 if 52 <= rsi <= 72 else (-15 if 28 <= rsi <= 48 else 0)
     score += 15 if bv >= 55 else (-15 if bv <= 45 else 0)
-    bias = "STRONG BULLISH" if score >= 50 else ("STRONG BEARISH" if score <= -50 else "WAIT")
+    score += fvg_confluence
+    bias = "STRONG BULLISH" if score >= 55 else ("STRONG BEARISH" if score <= -55 else "WAIT")
 
-    # Keep full df (including live candle) for chart rendering
     full = df.copy()
     full["EMA33"] = full["Close"].ewm(span=33, adjust=False).mean()
     full["EMA200"] = full["Close"].ewm(span=200, adjust=False).mean()
@@ -459,30 +493,73 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
 
     return dict(tf=tf, bias=bias, score=score, close=close, ema33=e33, ema200=e200, rsi=rsi,
                 resistance=res_lvl, support=sup_lvl, res_idx=res_idx, sup_idx=sup_idx,
-                imbalances=imbalances, fvg_summary=fvg_summary,
+                imbalances=imbalances, fvg_summary=fvg_summary, fvg_confluence=fvg_confluence,
                 buy_vol_pct=bv, structure=structure, df=full)
 
 
 def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
+    """
+    5-Pillar Strong Confirmation Engine:
+      1. Weighted Multi-Timeframe Score (4H, 1H, 30M, 15M) + Macro Drivers
+      2. HTF (1H) & Execution TF (15M) Directional Alignment
+      3. EMA 33 / EMA 200 Institutional Trend Filter on 15M
+      4. RSI Exhaustion Guardrail (48-74 for Longs, 26-52 for Shorts)
+      5. Intermarket Macro Agreement (DXY & US 10Y Yield must NOT oppose Gold; at least one must confirm)
+    """
     weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
     tech = sum(tfr[k]["score"] * w for k, w in weights.items())
     sc = lambda name, pts: pts if "Bullish" in macro.get(name, {}).get("gold_impact", "") else (-pts if "Bearish" in macro.get(name, {}).get("gold_impact", "") else 0)
-    macro_score = sc("DXY (US Dollar)", 12) + sc("US 10Y Yield", 10) + sc("WTI Crude Oil", 8)
+    macro_score = sc("DXY (US Dollar)", 14) + sc("US 10Y Yield", 12) + sc("WTI Crude Oil", 6)
     nfp_score = 15 if ("RISE" in nfp_bias or "BULLISH" in nfp_bias) else (-15 if ("FALL" in nfp_bias or "BEARISH" in nfp_bias) else 0)
     raw = tech * 0.65 + (macro_score + nfp_score) * 0.80
     conf = min(98, max(20, int(abs(raw) + 35)))
-    s1, s15 = tfr["1h"]["score"], tfr["15m"]["score"]
-    aligned = (s1 > 15 and s15 > 15) or (s1 < -15 and s15 < -15)
-    if raw >= 35 and aligned and conf >= 70:
-        sig, edge, act = "STRONG BULLISH", "BUY BIAS", "LOOK FOR LONGS ON FVG SWEEP / SUPPORT"
-    elif raw <= -35 and aligned and conf >= 70:
-        sig, edge, act = "STRONG BEARISH", "SELL BIAS", "LOOK FOR SHORTS ON FVG SWEEP / RESISTANCE"
+
+    m15 = tfr["15m"]
+    s1, s15 = tfr["1h"]["score"], m15["score"]
+    c15, e33, e200, rsi15 = m15["close"], m15["ema33"], m15["ema200"], m15["rsi"]
+
+    ema_bull = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
+    ema_bear = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
+    rsi_ok_bull = (rsi15 is not None) and (48 <= rsi15 <= 74)
+    rsi_ok_bear = (rsi15 is not None) and (26 <= rsi15 <= 52)
+
+    dxy_imp = macro.get("DXY (US Dollar)", {}).get("gold_impact", "Neutral")
+    tnx_imp = macro.get("US 10Y Yield", {}).get("gold_impact", "Neutral")
+    macro_bull_ok = ("Bearish" not in dxy_imp and "Bearish" not in tnx_imp) and ("Bullish" in dxy_imp or "Bullish" in tnx_imp)
+    macro_bear_ok = ("Bullish" not in dxy_imp and "Bullish" not in tnx_imp) and ("Bearish" in dxy_imp or "Bearish" in tnx_imp)
+
+    bull_confirmed = (raw >= 38) and (s1 >= 25 and s15 >= 35) and ema_bull and rsi_ok_bull and macro_bull_ok and (conf >= 72)
+    bear_confirmed = (raw <= -38) and (s1 <= -25 and s15 <= -35) and ema_bear and rsi_ok_bear and macro_bear_ok and (conf >= 72)
+
+    if bull_confirmed:
+        sig, edge = "STRONG BULLISH", "5/5 CONFIRMED BUY BIAS"
+        act = "TECH + DXY/10Y MACRO ALIGNED • EXECUTE LONGS ON BULL FVG PULLBACK"
+    elif bear_confirmed:
+        sig, edge = "STRONG BEARISH", "5/5 CONFIRMED SELL BIAS"
+        act = "TECH + DXY/10Y MACRO ALIGNED • EXECUTE SHORTS ON BEAR FVG PULLBACK"
     elif raw > 12:
-        sig, edge, act = "WAIT", "BUY BIAS", "LOOK FOR LONGS AFTER FVG PULLBACK CONFIRMATION"
+        sig, edge = "WAIT", "BUY BIAS (PENDING CONFIRMATION)"
+        if not macro_bull_ok:
+            act = f"MACRO CONFLICT (DXY: {dxy_imp} | 10Y: {tnx_imp}) • WAIT FOR ALIGNMENT"
+        elif rsi15 is not None and rsi15 > 74:
+            act = f"RSI OVERBOUGHT ({rsi15:.1f}) • WAIT FOR PULLBACK INTO BULL FVG"
+        elif not ema_bull:
+            act = "WAIT FOR 15M CLOSE ABOVE EMA 33 & EMA 200"
+        else:
+            act = "WAIT FOR 1H & 15M CONFLUENCE SCORE >= 72%"
     elif raw < -12:
-        sig, edge, act = "WAIT", "SELL BIAS", "LOOK FOR SHORTS AFTER FVG PULLBACK CONFIRMATION"
+        sig, edge = "WAIT", "SELL BIAS (PENDING CONFIRMATION)"
+        if not macro_bear_ok:
+            act = f"MACRO CONFLICT (DXY: {dxy_imp} | 10Y: {tnx_imp}) • WAIT FOR ALIGNMENT"
+        elif rsi15 is not None and rsi15 < 26:
+            act = f"RSI OVERSOLD ({rsi15:.1f}) • WAIT FOR BOUNCE INTO BEAR FVG"
+        elif not ema_bear:
+            act = "WAIT FOR 15M CLOSE BELOW EMA 33 & EMA 200"
+        else:
+            act = "WAIT FOR 1H & 15M CONFLUENCE SCORE >= 72%"
     else:
         sig, edge, act = "WAIT", "NEUTRAL", "CAPITAL PRESERVATION - NO CLEAR EDGE"
+
     return dict(signal=sig, edge=edge, action=act, confidence=conf)
 
 
@@ -521,7 +598,7 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     fig.add_trace(go.Scatter(x=x, y=p["EMA33"], name="EMA 33", line=dict(color="#facc15", width=1.6)), row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["EMA200"], name="EMA 200", line=dict(color=C, width=1.8)), row=1, col=1)
 
-    # Locked Resistance & Support Zones anchored to confirmed pivots
+    # Unbroken Confirmed Resistance & Support Zones
     res_lvl, sup_lvl = res["resistance"], res["support"]
     fig.add_hrect(y0=res_lvl - z, y1=res_lvl + z, fillcolor="rgba(239,68,68,0.14)", line=dict(color="rgba(239,68,68,0.45)", width=1), row=1, col=1,
                   annotation_text=f"RESISTANCE ({res_lvl:,.2f})", annotation_position="top left", annotation_font=dict(size=11, color="#f87171"))
@@ -617,8 +694,8 @@ def confidence_gauge(o: dict) -> go.Figure:
         mode="gauge+number", value=o["confidence"], number=dict(suffix="%", font=dict(size=36, color="#f8fafc")),
         title=dict(text=f"{o['signal']}<br><span style='font-size:.7em;color:#94a3b8'>{o['edge']}</span>", font=dict(size=15, color=col)),
         gauge=dict(axis=dict(range=[0, 100], tickcolor="#475569"), bar=dict(color=col, thickness=0.28), bgcolor="rgba(0,0,0,0)", borderwidth=0,
-                   steps=[dict(range=[0, 50], color="rgba(148,163,184,.08)"), dict(range=[50, 70], color="rgba(245,158,11,.13)"), dict(range=[70, 100], color="rgba(34,197,94,.15)")],
-                   threshold=dict(line=dict(color="#facc15", width=3), thickness=0.8, value=70))))
+                   steps=[dict(range=[0, 50], color="rgba(148,163,184,.08)"), dict(range=[50, 72], color="rgba(245,158,11,.13)"), dict(range=[72, 100], color="rgba(34,197,94,.15)")],
+                   threshold=dict(line=dict(color="#facc15", width=3), thickness=0.8, value=72))))
     return base_layout(fig, 240, margin=dict(l=20, r=20, t=60, b=10))
 
 
@@ -657,7 +734,7 @@ live_basis = fetch_live_spot_basis()
 
 with st.sidebar:
     st.title("⚡ Desk Controls")
-    st.caption("EMA 33/200 • Non-Repainting S/R • FVG Sweep/Fill")
+    st.caption("EMA 33/200 • 5-Pillar Confirmation • FVG Sweep/Fill")
     gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
@@ -718,7 +795,7 @@ except Exception as e:
 offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
 st.markdown(
     f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
-    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • EMA 33/200 • FVG Imbalance Sweep/Fill • 12-Hour MYT</div></div>'
+    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • EMA 33/200 • 5-Pillar Macro + Tech Confirmation • 12-Hour MYT</div></div>'
     f'<div><span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M %p MYT")}</span><span class="hud-pill">⚡ {get_trading_session(now)}</span>'
     f'<span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
     unsafe_allow_html=True,
@@ -731,7 +808,7 @@ gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty e
 gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 st.markdown(
     f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (CONFIRMED BARS)</div>'
+    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (5-PILLAR CONFIRMED)</div>'
     f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
     f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div></div>'
     f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
