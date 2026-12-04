@@ -23,9 +23,20 @@ PANEL = "rgba(8,13,26,0.72)"
 NOBAR = {"displayModeBar": False}
 
 JARVIS_SCRIPTS = {
-    "BUY": "Sir, all five pillars are aligned for a Gold buy setup. DXY is weak, WaveTrend momentum is bullish, and volume delta confirms entry.",
-    "SELL": "Sir, all five pillars are aligned for a Gold sell setup. DXY is strong, WaveTrend momentum is bearish, and volume delta confirms entry.",
-    "WAIT": "Sir, standing by. Conditions are not fully aligned yet. Wait for WaveTrend pullback confirmation before entering.",
+    "BUY": (
+        "Good day, Indran. Wishing you a sharp and profitable session ahead. "
+        "Candle close is confirmed and all five pillars are aligned for a Gold buy setup. "
+        "DXY is weak, WaveTrend momentum is bullish, and volume confirms your entry."
+    ),
+    "SELL": (
+        "Heads up, Indran. Stay disciplined and protect your capital. "
+        "Candle close is confirmed and all five pillars are aligned for a Gold sell setup. "
+        "DXY is strong, WaveTrend momentum is bearish, and volume confirms your short entry."
+    ),
+    "WAIT": (
+        "Patience pays, Indran. Standing by with you—price is sideways or awaiting candle close confirmation. "
+        "Take a breath and wait for a completed candle close before entering."
+    ),
 }
 
 
@@ -35,7 +46,7 @@ def rgba(hex_color: str, a: float) -> str:
 
 
 def trigger_jarvis_voice(mode: str = "WAIT"):
-    """Plays a subtle HUD telemetry chime followed by a British J.A.R.V.I.S.-style voice briefing."""
+    """Plays a subtle HUD telemetry chime followed by a British J.A.R.V.I.S. male voice briefing for Indran."""
     m = mode.upper()
     if "BULL" in m or m == "BUY":
         key, freqs = "BUY", "[587.33, 739.99, 880.00]"
@@ -76,11 +87,12 @@ def trigger_jarvis_voice(mode: str = "WAIT"):
                 const voices = window.speechSynthesis.getVoices();
                 const preferred = voices.find(v =>
                     /en[-_]GB/i.test(v.lang) && /(Daniel|Arthur|George|Oliver|Malcolm|Google UK English Male|Male)/i.test(v.name)
-                ) || voices.find(v => /en[-_]GB/i.test(v.lang))
+                ) || voices.find(v => /en[-_]GB/i.test(v.lang) && !/(Female|Hazel|Libby|Sonia|Kate|Serena|Stephanie)/i.test(v.name))
+                  || voices.find(v => /(Daniel|Arthur|George|Oliver|Malcolm|Google UK English Male|David|Guy|Mark)/i.test(v.name))
                   || voices.find(v => /en/i.test(v.lang));
                 if (preferred) utter.voice = preferred;
-                utter.rate = 0.96;
-                utter.pitch = 0.88;
+                utter.rate = 0.95;
+                utter.pitch = 0.85;
                 utter.volume = 1.0;
                 window.speechSynthesis.speak(utter);
             }}
@@ -250,7 +262,7 @@ def fetch_td_timeframes(key: str, symbol: str = "XAU/USD") -> dict:
 
 @st.cache_data(ttl=55)
 def fetch_dxy_realtime() -> dict:
-    """Step 1 Primary Gate: Real-Time 15m DXY Trend Engine."""
+    """Step 1 Primary Gate: Real-Time 15m DXY Trend Engine (Completed Candle)."""
     ny_tz = ZoneInfo("America/New_York")
     df, used = pd.DataFrame(), "DX-Y.NYB"
 
@@ -275,6 +287,7 @@ def fetch_dxy_realtime() -> dict:
     prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
     chg = (last - prev) / prev * 100 if prev else 0.0
 
+    # Use strictly completed candles (exclude forming candle)
     w = df.iloc[:-1] if len(df) > 35 else df
     e33 = float(w["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
     e200 = float(w["Close"].ewm(span=200, adjust=False).mean().iloc[-1])
@@ -428,12 +441,6 @@ def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
 
 # ============================== LEADING MOMENTUM: WAVETREND + VOLUME DELTA ==============================
 def compute_wavetrend_and_delta(df: pd.DataFrame, n1: int = 10, n2: int = 21) -> tuple[pd.Series, pd.Series, pd.Series, pd.Series]:
-    """
-    Zero-Lag WaveTrend Momentum Oscillator (WT1 / WT2) + Institutional Volume Delta Impulse:
-      - Normalizes typical price (HLC3) against its exponential volatility channel (ESA / D)
-      - Reacts 2-4 bars faster than lagging RSI without pinning flat in strong Gold trends
-      - Volume Delta measures real candle buying vs. selling pressure weighted by volume
-    """
     ap = (df["High"] + df["Low"] + df["Close"]) / 3.0
     esa = ap.ewm(span=n1, adjust=False).mean()
     d = (ap - esa).abs().ewm(span=n1, adjust=False).mean().replace(0, np.nan)
@@ -566,10 +573,12 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     if df.empty or len(df) < 35:
         return dict(tf=tf, bias="WAIT", score=0, close=None, ema33=None, ema200=None,
                     wt1=None, wt2=None, wt_hist=None, wt_state="No Data",
+                    is_sideways=True, candle_confirmed=False, last_closed_ts=None,
                     resistance=None, support=None, res_idx=None, sup_idx=None,
                     imbalances=[], fvg_summary="No Data", fvg_confluence=0,
                     buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
 
+    # Strictly use completed candles (df.iloc[:-1]) so live unclosed wicks never trigger false signals
     w = df.iloc[:-1].copy()
     w["EMA33"] = w["Close"].ewm(span=33, adjust=False).mean()
     w["EMA200"] = w["Close"].ewm(span=200, adjust=False).mean()
@@ -578,12 +587,28 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     tr = pd.concat([w["High"] - w["Low"], (w["High"] - w["Close"].shift()).abs(), (w["Low"] - w["Close"].shift()).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1]) if len(w) >= 14 else 1.0
 
-    close = float(w["Close"].iloc[-1])
+    last_bar = w.iloc[-1]
+    prev_bar = w.iloc[-2]
+    last_closed_ts = w.index[-1]
+    close = float(last_bar["Close"])
+    open_p = float(last_bar["Open"])
+    body = abs(close - open_p)
     e33 = float(w["EMA33"].iloc[-1])
     e200 = float(w["EMA200"].iloc[-1])
     wt1 = float(w["WT1"].iloc[-1]) if pd.notna(w["WT1"].iloc[-1]) else 0.0
     wt2 = float(w["WT2"].iloc[-1]) if pd.notna(w["WT2"].iloc[-1]) else 0.0
     wt_hist = float(w["WT_HIST"].iloc[-1]) if pd.notna(w["WT_HIST"].iloc[-1]) else 0.0
+
+    # Sideways & Completed-Candle Confirmation Gate:
+    # 1. Last 6 completed candles must not be compressed in tight sideways chop
+    # 2. Latest closed candle must have decisive body (> 0.35 * ATR) and close in trade direction
+    recent6 = w.tail(6)
+    box_range = float(recent6["High"].max() - recent6["Low"].min())
+    net_move = abs(float(recent6["Close"].iloc[-1]) - float(recent6["Open"].iloc[0]))
+    is_sideways = (box_range < atr * 1.65) or (net_move < box_range * 0.28)
+    candle_confirmed = (body >= atr * 0.35) and (
+        (close > open_p and close > float(prev_bar["High"])) or (close < open_p and close < float(prev_bar["Low"]))
+    )
 
     if wt1 >= 60:
         wt_state = "Overbought (+60)"
@@ -617,20 +642,25 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     rec = w.tail(20)
     h1, h0 = w["High"].iloc[-10:].max(), w["High"].iloc[-20:-10].max()
     l1, l0 = w["Low"].iloc[-10:].min(), w["Low"].iloc[-20:-10].min()
-    structure = "HH / HL (Bullish BOS)" if h1 > h0 and l1 > l0 else ("LH / LL (Bearish BOS)" if h1 < h0 and l1 < l0 else "Range / Consolidation")
+    if is_sideways:
+        structure = "Sideways Consolidation (Wait Close)"
+    else:
+        structure = "HH / HL (Bullish BOS)" if h1 > h0 and l1 > l0 else ("LH / LL (Bearish BOS)" if h1 < h0 and l1 < l0 else "Range / Consolidation")
 
     rng = (rec["High"] - rec["Low"]).replace(0, np.nan)
     ratio = ((rec["Close"] - rec["Low"]) / rng).fillna(0.5).clip(0, 1)
     vols = rec["Volume"].replace(0, 1)
     bv = float((vols * ratio).sum() / vols.sum() * 100)
 
-    # Leading WaveTrend + Institutional Volume Delta scoring
     score = 35 if close > e33 > e200 else (-35 if close < e33 < e200 else (12 if close > e33 else -12))
     score += 20 if "Bullish" in structure else (-20 if "Bearish" in structure else 0)
     score += 18 if (wt1 > wt2 and -55 <= wt1 <= 58) else (-18 if (wt1 < wt2 and -58 <= wt1 <= 55) else 0)
     score += 15 if bv >= 55 else (-15 if bv <= 45 else 0)
     score += fvg_confluence
-    bias = "STRONG BULLISH" if score >= 55 else ("STRONG BEARISH" if score <= -55 else "WAIT")
+    if is_sideways:
+        score = int(score * 0.45)
+
+    bias = "STRONG BULLISH" if (score >= 55 and not is_sideways) else ("STRONG BEARISH" if (score <= -55 and not is_sideways) else "WAIT")
 
     full = df.copy()
     full["EMA33"] = full["Close"].ewm(span=33, adjust=False).mean()
@@ -639,6 +669,7 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
 
     return dict(tf=tf, bias=bias, score=score, close=close, ema33=e33, ema200=e200,
                 wt1=wt1, wt2=wt2, wt_hist=wt_hist, wt_state=wt_state,
+                is_sideways=is_sideways, candle_confirmed=candle_confirmed, last_closed_ts=last_closed_ts,
                 resistance=res_lvl, support=sup_lvl, res_idx=res_idx, sup_idx=sup_idx,
                 imbalances=imbalances, fvg_summary=fvg_summary, fvg_confluence=fvg_confluence,
                 buy_vol_pct=bv, structure=structure, df=full)
@@ -676,12 +707,15 @@ def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
     ema_bull_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
     ema_bear_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
 
-    # Pillar 5: Leading WaveTrend Zero-Lag Momentum + Confidence >= 72%
+    # Pillar 5: WaveTrend Zero-Lag Momentum + Completed Candle Close (No Sideways Chop) + Conf >= 72%
+    not_sideways = (not m5.get("is_sideways", True)) and (not m15.get("is_sideways", True))
+    close_ok = m5.get("candle_confirmed", False) or m15.get("candle_confirmed", False)
+
     wt_bull_ok = (wt1_15 is not None and wt2_15 is not None and wt1_5 is not None and wt2_5 is not None) and (
-        wt1_15 > wt2_15 and wt1_15 < 60 and wt1_5 > wt2_5 and conf >= 72
+        wt1_15 > wt2_15 and wt1_15 < 60 and wt1_5 > wt2_5 and conf >= 72 and not_sideways and close_ok
     )
     wt_bear_ok = (wt1_15 is not None and wt2_15 is not None and wt1_5 is not None and wt2_5 is not None) and (
-        wt1_15 < wt2_15 and wt1_15 > -60 and wt1_5 < wt2_5 and conf >= 72
+        wt1_15 < wt2_15 and wt1_15 > -60 and wt1_5 < wt2_5 and conf >= 72 and not_sideways and close_ok
     )
 
     is_bull_lean = raw >= 0
@@ -690,36 +724,44 @@ def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
         ("2. 10Y Yield", yield_bull_ok if is_bull_lean else yield_bear_ok),
         ("3. 1H+15M+5M MTF", mtf_bull_ok if is_bull_lean else mtf_bear_ok),
         ("4. EMA 33/200", ema_bull_ok if is_bull_lean else ema_bear_ok),
-        ("5. WaveTrend & Conf", wt_bull_ok if is_bull_lean else wt_bear_ok),
+        ("5. Candle Close & WT", wt_bull_ok if is_bull_lean else wt_bear_ok),
     ]
 
     if all(p[1] for p in pillars) and is_bull_lean:
-        sig, edge, voice_key = "STRONG BULLISH", "5/5 UNANIMOUS BUY CONFIRMED", "BUY"
-        act = f"DXY BEARISH ({dxy.get('price', 0):.2f}) + WAVETREND BULL CROSS • EXECUTE LONGS ON 5M/15M BULL FVG"
+        sig, edge, voice_key = "STRONG BULLISH", "5/5 CONFIRMED CANDLE CLOSE BUY", "BUY"
+        act = f"DXY BEARISH ({dxy.get('price', 0):.2f}) + COMPLETED CANDLE CLOSE • EXECUTE LONGS ON 5M/15M BULL FVG"
     elif all(p[1] for p in pillars) and not is_bull_lean:
-        sig, edge, voice_key = "STRONG BEARISH", "5/5 UNANIMOUS SELL CONFIRMED", "SELL"
-        act = f"DXY BULLISH ({dxy.get('price', 0):.2f}) + WAVETREND BEAR CROSS • EXECUTE SHORTS ON 5M/15M BEAR FVG"
+        sig, edge, voice_key = "STRONG BEARISH", "5/5 CONFIRMED CANDLE CLOSE SELL", "SELL"
+        act = f"DXY BULLISH ({dxy.get('price', 0):.2f}) + COMPLETED CANDLE CLOSE • EXECUTE SHORTS ON 5M/15M BEAR FVG"
     elif is_bull_lean and raw > 10:
-        sig, edge, voice_key = "WAIT", "BUY BIAS (WAITING FOR 5/5 AGREEMENT)", "WAIT"
+        sig, edge, voice_key = "WAIT", "BUY BIAS (WAITING FOR CANDLE CLOSE)", "WAIT"
         if not dxy_bull_gate:
             act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BEARISH"
+        elif not not_sideways:
+            act = "PRICE IN SIDEWAYS CONSOLIDATION • WAIT FOR BREAKOUT CANDLE CLOSE"
+        elif not close_ok:
+            act = "AWAITING COMPLETED 5M/15M CONFIRMATION CANDLE CLOSE"
         elif wt1_15 is not None and wt1_15 >= 60:
             act = f"WAVETREND OVEREXTENDED ({wt1_15:+.1f}) • WAIT FOR PULLBACK INTO BULL FVG"
         else:
             missing = ", ".join(name for name, ok in pillars if not ok)
             act = f"PENDING PILLARS: {missing}"
     elif not is_bull_lean and raw < -10:
-        sig, edge, voice_key = "WAIT", "SELL BIAS (WAITING FOR 5/5 AGREEMENT)", "WAIT"
+        sig, edge, voice_key = "WAIT", "SELL BIAS (WAITING FOR CANDLE CLOSE)", "WAIT"
         if not dxy_bear_gate:
             act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BULLISH"
+        elif not not_sideways:
+            act = "PRICE IN SIDEWAYS CONSOLIDATION • WAIT FOR BREAKDOWN CANDLE CLOSE"
+        elif not close_ok:
+            act = "AWAITING COMPLETED 5M/15M CONFIRMATION CANDLE CLOSE"
         elif wt1_15 is not None and wt1_15 <= -60:
             act = f"WAVETREND OVERSOLD ({wt1_15:+.1f}) • WAIT FOR BOUNCE INTO BEAR FVG"
         else:
             missing = ", ".join(name for name, ok in pillars if not ok)
             act = f"PENDING PILLARS: {missing}"
     else:
-        sig, edge, voice_key = "WAIT", "NEUTRAL", "WAIT"
-        act = f"DXY IS {dxy_trend.upper()} • NO UNANIMOUS EDGE"
+        sig, edge, voice_key = "WAIT", "NEUTRAL / SIDEWAYS", "WAIT"
+        act = f"DXY IS {dxy_trend.upper()} • WAIT FOR COMPLETED CANDLE CLOSE"
 
     return dict(signal=sig, edge=edge, action=act, confidence=conf, pillars=pillars, voice_key=voice_key, jarvis_text=JARVIS_SCRIPTS[voice_key])
 
@@ -814,12 +856,10 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     fig.add_annotation(xref="paper", yref="y", x=1.0, y=last, text=f"<b>{last:,.2f}</b>", showarrow=False, xanchor="left",
                        bgcolor=tag, font=dict(color="#04110a", size=11), borderpad=3)
 
-    # Row 2: Volume Delta Impulse (Buying vs Selling Order Flow)
     vd = p["VOL_DELTA"]
     fig.add_trace(go.Bar(x=x, y=vd, marker_color=[G if v >= 0 else R for v in vd], opacity=0.75, name="Vol Delta"), row=2, col=1)
     fig.add_hline(y=0, line=dict(color="rgba(148,163,184,0.3)", width=1), row=2, col=1)
 
-    # Row 3: Zero-Lag WaveTrend Oscillator (WT1 Fast Wave + WT2 Signal + Momentum Histogram)
     wh = p["WT_HIST"]
     fig.add_trace(go.Bar(x=x, y=wh, marker_color=["rgba(34,197,94,0.45)" if v >= 0 else "rgba(239,68,68,0.45)" for v in wh], name="WT Impulse"), row=3, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["WT1"], name="WT1 (Fast)", line=dict(color="#38bdf8", width=1.8)), row=3, col=1)
@@ -828,7 +868,7 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     fig.add_hrect(y0=-100, y1=-60, fillcolor="rgba(34,197,94,0.08)", line_width=0, row=3, col=1)
     fig.add_hline(y=0, line=dict(color="rgba(148,163,184,0.35)", width=1), row=3, col=1)
 
-    base_layout(fig, height, title=f"XAUUSD {tf} (Non-Repainting)  |  {res['bias']}  |  WaveTrend {res['wt1']:+.1f} ({res['wt_state']})  |  FVG: {res['fvg_summary']}", margin=dict(l=10, r=64, t=52, b=10))
+    base_layout(fig, height, title=f"XAUUSD {tf} (Closed-Candle Verified)  |  {res['bias']}  |  WaveTrend {res['wt1']:+.1f} ({res['wt_state']})  |  FVG: {res['fvg_summary']}", margin=dict(l=10, r=64, t=52, b=10))
     fig.update_layout(xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.03, x=1, xanchor="right", font=dict(size=10)))
     fig.update_xaxes(gridcolor=GRID, tickformat="%I:%M %p<br>%b %d", showspikes=True, spikecolor="#475569", spikethickness=1,
                      spikemode="across", rangebreaks=[dict(bounds=["sat", "mon"])])
@@ -905,11 +945,11 @@ if "last_voice_key" not in st.session_state:
 
 with st.sidebar:
     st.title("⚡ Desk Controls")
-    st.caption("5M-4H • WaveTrend + Vol Delta • J.A.R.V.I.S.")
+    st.caption("Welcome, Indran • 5M-4H • J.A.R.V.I.S. AI")
     auto_refresh = st.toggle("🟢 Auto-Refresh Live Desk (60s)", value=True,
                              help="Automatically refreshes DXY, XAUUSD (5m-4h), signals, and charts every 60 seconds.")
-    jarvis_voice = st.toggle("🎙️ J.A.R.V.I.S. AI Voice Briefing", value=True,
-                             help="Speaks a calm British AI briefing whenever the signal shifts between BUY, SELL, and WAIT.")
+    jarvis_voice = st.toggle("🎙️ J.A.R.V.I.S. AI Voice (Indran)", value=True,
+                             help="Speaks a British male AI briefing for Indran whenever the signal shifts between BUY, SELL, and WAIT.")
     announce_wait = st.checkbox("Also speak WAIT status changes", value=True,
                                 help="Speaks when returning to WAIT mode as well as BUY/SELL confirmations.")
 
@@ -926,11 +966,11 @@ with st.sidebar:
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
     if gold_source == "GC=F":
-        auto_sync = st.checkbox("Auto-Sync GC=F to Spot (XAUUSD=X)", value=False,
+        auto_sync = st.checkbox("Auto-Sync GC=F to Spot (XAUUSD=X)", value=True,
                                 help=f"Shifts GC=F by the live Spot-Futures spread ({live_basis:+.2f} USD)." if live_basis is not None else "Shifts GC=F to Spot.")
         if not auto_sync:
-            manual_offset = st.number_input("OANDA Spot Offset ($)", value=0.00, step=0.50, format="%.2f",
-                                            help="Enter -24.80 if GC=F is $24.80 above your OANDA price.")
+            manual_offset = st.number_input("OANDA Spot Offset ($)", value=-36.30, step=0.50, format="%.2f",
+                                            help="Enter -36.30 if GC=F is $36.30 above your OANDA price.")
     active_offset = (live_basis or 0.0) if (gold_source == "GC=F" and auto_sync) else manual_offset
     pivot_order = st.slider("S/R Pivot Confirmation Bars (Left/Right)", min_value=3, max_value=12, value=5,
                             help="Higher values lock onto major structural Support/Resistance swings; lower values react faster to intraday pivots.")
@@ -985,7 +1025,7 @@ def render_live_desk():
     gold_price = float(live_df["Close"].iloc[-1]) if not live_df.empty else None
     gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 
-    # Trigger J.A.R.V.I.S. AI Voice when signal state changes
+    # Trigger J.A.R.V.I.S. AI Voice for Indran when signal state changes
     prev_vkey = st.session_state.get("last_voice_key")
     if jarvis_voice and vkey != prev_vkey:
         if vkey in ("BUY", "SELL") or (vkey == "WAIT" and announce_wait):
@@ -996,14 +1036,14 @@ def render_live_desk():
     dxy_info = macro.get("DXY (US Dollar)", {})
     dxy_p = f"{dxy_info['price']:.2f}" if dxy_info.get("price") is not None else "N/A"
     dxy_pill = f'<span class="hud-pill">💵 DXY 15m: {dxy_p} ({dxy_info.get("trend", "N/A").upper()})</span>'
-    voice_pill = '<span class="hud-pill">🎙️ J.A.R.V.I.S. ONLINE</span>' if jarvis_voice else '<span class="hud-pill">🔇 VOICE MUTED</span>'
+    voice_pill = '<span class="hud-pill">🎙️ J.A.R.V.I.S. • INDRAN</span>' if jarvis_voice else '<span class="hud-pill">🔇 VOICE MUTED</span>'
 
     # ============================== HEADER + BANNER ==============================
     offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
     live_badge = '<span class="hud-pill"><span class="live-dot"></span>AUTO 60s</span>' if auto_refresh else '<span class="hud-pill">⏸ PAUSED</span>'
     st.markdown(
         f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
-        f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Zero-Lag WaveTrend + Vol Delta • DXY-First Gate</div></div>'
+        f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Commander Indran • Closed-Candle Verified • Zero-Lag WaveTrend + Vol Delta</div></div>'
         f'<div>{live_badge}{voice_pill}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
         f'<span class="hud-pill">⚡ {get_trading_session(now)}</span><span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
         unsafe_allow_html=True,
@@ -1019,7 +1059,7 @@ def render_live_desk():
 
     st.markdown(
         f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-        f'<div style="max-width:76%;"><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (DXY-FIRST • ALL 5 MUST AGREE)</div>'
+        f'<div style="max-width:76%;"><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (COMPLETED CANDLE CLOSE • ALL 5 MUST AGREE)</div>'
         f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
         f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div>'
         f'<div class="gate-strip">{pillar_chips}</div>'
@@ -1041,7 +1081,7 @@ def render_live_desk():
 
     # ============================== INTERMARKET ==============================
     st.markdown('<div class="section-title">🌍 Intermarket Drivers (15m Real-Time Gate): DXY • S&amp;P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
-    st.caption("DXY is tracked on 15-minute intraday candles (EMA 33/200 + BOS structure) as Gate #1 every 60 seconds.")
+    st.caption("DXY is tracked on 15-minute completed intraday candles (EMA 33/200 + BOS structure) as Gate #1 every 60 seconds.")
     for col, (name, info) in zip(st.columns(4), macro.items()):
         chg = info["chg_pct"]
         bc = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
