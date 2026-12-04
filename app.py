@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
 
@@ -24,6 +25,40 @@ NOBAR = {"displayModeBar": False}
 def rgba(hex_color: str, a: float) -> str:
     h = hex_color.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+def play_alert_chime(kind: str = "bull"):
+    """Synthesizes a crisp institutional desk chime via Web Audio API (no external MP3 required)."""
+    freqs = "[587.33, 739.99, 880.00, 1174.66]" if kind == "bull" else "[880.00, 739.99, 587.33, 440.00]"
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                const ctx = new AudioCtx();
+                if (ctx.state === 'suspended') ctx.resume();
+                const notes = {freqs};
+                notes.forEach((f, i) => {{
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.14);
+                    gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.14);
+                    gain.gain.exponentialRampToValueAtTime(0.28, ctx.currentTime + i * 0.14 + 0.03);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.14 + 0.42);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + i * 0.14);
+                    osc.stop(ctx.currentTime + i * 0.14 + 0.45);
+                }});
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 try:
@@ -51,8 +86,8 @@ section[data-testid="stSidebar"] { background:linear-gradient(180deg,#070b16 0%,
 .hud-title { font-size:1.55rem; font-weight:800; background:linear-gradient(90deg,#facc15 0%,#38bdf8 60%,#a855f7 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
 .hud-pill { display:inline-block; padding:4px 11px; border-radius:999px; font-size:.76rem; font-weight:600; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.35); color:#7dd3fc; margin-left:6px; }
 .signal-bull,.signal-bear,.signal-wait { position:relative; overflow:hidden; backdrop-filter:blur(16px); border-radius:16px; padding:20px 24px; margin-bottom:12px; }
-.signal-bull { background:linear-gradient(135deg,rgba(6,78,59,.62),rgba(15,23,42,.85)); border:1px solid rgba(34,197,94,.65); box-shadow:0 0 28px rgba(34,197,94,.18); color:#ecfdf5; }
-.signal-bear { background:linear-gradient(135deg,rgba(127,29,29,.62),rgba(15,23,42,.85)); border:1px solid rgba(239,68,68,.65); box-shadow:0 0 28px rgba(239,68,68,.18); color:#fef2f2; }
+.signal-bull { background:linear-gradient(135deg,rgba(6,78,59,.62),rgba(15,23,42,.85)); border:1px solid rgba(34,197,94,.65); box-shadow:0 0 28px rgba(34,197,94,.25); color:#ecfdf5; }
+.signal-bear { background:linear-gradient(135deg,rgba(127,29,29,.62),rgba(15,23,42,.85)); border:1px solid rgba(239,68,68,.65); box-shadow:0 0 28px rgba(239,68,68,.25); color:#fef2f2; }
 .signal-wait { background:linear-gradient(135deg,rgba(120,53,15,.58),rgba(15,23,42,.85)); border:1px solid rgba(245,158,11,.65); box-shadow:0 0 28px rgba(245,158,11,.15); color:#fffbeb; }
 .signal-bull::after,.signal-bear::after,.signal-wait::after { content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; pointer-events:none;
   background:linear-gradient(100deg,transparent,rgba(255,255,255,.07),transparent); animation:sheen 7s ease-in-out infinite; }
@@ -200,7 +235,6 @@ def fetch_dxy_realtime() -> dict:
     prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
     chg = (last - prev) / prev * 100 if prev else 0.0
 
-    # Use closed 15m bars for non-repainting DXY trend classification
     w = df.iloc[:-1] if len(df) > 35 else df
     e33 = float(w["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
     e200 = float(w["Close"].ewm(span=200, adjust=False).mean().iloc[-1])
@@ -227,7 +261,6 @@ def fetch_dxy_realtime() -> dict:
     return dict(ticker=used, price=last, chg_pct=chg, trend=trend, gold_impact=impact, structure=struct_lbl, df=df)
 
 
-# name -> (tickers, gold impact if asset trend Bullish, if Bearish)
 OTHER_MACRO = {
     "S&P 500": (["^GSPC"], "Bearish (Risk-On)", "Bullish (Risk-Off)"),
     "US 10Y Yield": (["^TNX"], "Bearish for Gold", "Bullish for Gold"),
@@ -541,14 +574,6 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
 
 
 def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
-    """
-    DXY-First Unanimous 5-Pillar Confirmation Engine:
-      Pillar 1 (DXY FIRST GATE): Real-time 15m DXY must actively confirm Gold's direction (DXY Bearish -> Gold Buy; DXY Bullish -> Gold Sell).
-      Pillar 2 (10Y YIELD / MACRO): US 10Y Yield must NOT oppose Gold (and confirms or stays neutral).
-      Pillar 3 (MTF ALIGNMENT): 1H and 15M Gold timeframes must both agree directionally.
-      Pillar 4 (EMA 33 / 200 TREND): 15M Gold close must sit on the right side of both EMA 33 and EMA 200.
-      Pillar 5 (RSI + CONFIDENCE): 15M RSI must be in actionable pullback range (45-74 Buy / 26-55 Sell) with Confidence >= 72%.
-    """
     weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
     tech = sum(tfr[k]["score"] * w for k, w in weights.items())
     sc = lambda name, pts: pts if "Bullish" in macro.get(name, {}).get("gold_impact", "") else (-pts if "Bearish" in macro.get(name, {}).get("gold_impact", "") else 0)
@@ -566,27 +591,21 @@ def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
     s1, s15 = tfr["1h"]["score"], m15["score"]
     c15, e33, e200, rsi15 = m15["close"], m15["ema33"], m15["ema200"], m15["rsi"]
 
-    # Pillar 1: DXY First Mandatory Gate
-    dxy_bull_gate = (dxy_trend == "Bearish")   # DXY Bearish -> Bullish for Gold
-    dxy_bear_gate = (dxy_trend == "Bullish")   # DXY Bullish -> Bearish for Gold
+    dxy_bull_gate = (dxy_trend == "Bearish")
+    dxy_bear_gate = (dxy_trend == "Bullish")
 
-    # Pillar 2: US 10Y Yield Agreement (must not oppose Gold)
     yield_bull_ok = ("Bearish" not in tnx_imp)
     yield_bear_ok = ("Bullish" not in tnx_imp)
 
-    # Pillar 3: Multi-Timeframe Alignment (1H & 15M)
     mtf_bull_ok = (s1 >= 20 and s15 >= 30 and raw >= 35)
     mtf_bear_ok = (s1 <= -20 and s15 <= -30 and raw <= -35)
 
-    # Pillar 4: 15M EMA 33 & EMA 200 Alignment
     ema_bull_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
     ema_bear_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
 
-    # Pillar 5: RSI Pullback Window & Confidence >= 72%
     rsi_bull_ok = (rsi15 is not None) and (45 <= rsi15 <= 74) and (conf >= 72)
     rsi_bear_ok = (rsi15 is not None) and (26 <= rsi15 <= 55) and (conf >= 72)
 
-    # Determine dominant direction to build transparent pillar checklist
     is_bull_lean = raw >= 0
     pillars = [
         ("1. DXY 15m", dxy_bull_gate if is_bull_lean else dxy_bear_gate),
@@ -793,11 +812,21 @@ econ_cal = fetch_economic_calendar()
 cal_f, cal_a = extract_nfp_from_calendar(econ_cal)
 live_basis = fetch_live_spot_basis()
 
+if "last_alert_sig" not in st.session_state:
+    st.session_state["last_alert_sig"] = "WAIT"
+
 with st.sidebar:
     st.title("⚡ Desk Controls")
     st.caption("DXY-First Gate • 5/5 Unanimous Agreement • Auto 60s")
     auto_refresh = st.toggle("🟢 Auto-Refresh Live Desk (60s)", value=True,
                              help="Automatically refreshes DXY, XAUUSD, signals, and charts every 60 seconds.")
+    sound_alert = st.toggle("🔔 Sound Chime on 5/5 Signal", value=True,
+                            help="Plays a crisp audio chime and pops a desktop toast notification the moment all 5 pillars turn green.")
+    if st.button("🔊 Test Chime", use_container_width=True):
+        play_alert_chime("bull")
+        st.toast("Desk audio chime active!", icon="🔔")
+
+    st.divider()
     gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
@@ -855,9 +884,22 @@ def render_live_desk():
         st.error(f"Data load failed: {e}")
         return
 
+    sig = overall["signal"]
+    gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
+    gp = f"${gold_price:,.2f}" if gold_price else "N/A"
+
+    # Trigger Audio Chime + Toast Notification when signal transitions into 5/5 Confirmed Buy or Sell
+    prev_sig = st.session_state.get("last_alert_sig", "WAIT")
+    if sig in ("STRONG BULLISH", "STRONG BEARISH") and sig != prev_sig:
+        if sound_alert:
+            play_alert_chime("bull" if "BULLISH" in sig else "bear")
+        st.toast(f"🚨 5/5 SIGNAL CONFIRMED: {sig} @ {gp} ({overall['confidence']}%)", icon="🟢" if "BULLISH" in sig else "🔴")
+    st.session_state["last_alert_sig"] = sig
+
     dxy_info = macro.get("DXY (US Dollar)", {})
     dxy_p = f"{dxy_info['price']:.2f}" if dxy_info.get("price") is not None else "N/A"
     dxy_pill = f'<span class="hud-pill">💵 DXY 15m: {dxy_p} ({dxy_info.get("trend", "N/A").upper()})</span>'
+    chime_pill = '<span class="hud-pill">🔔 CHIME ARMED</span>' if sound_alert else '<span class="hud-pill">🔕 MUTED</span>'
 
     # ============================== HEADER + BANNER ==============================
     offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
@@ -865,16 +907,13 @@ def render_live_desk():
     st.markdown(
         f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
         f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Real-Time DXY Gate • 5/5 Unanimous Confirmation</div></div>'
-        f'<div>{live_badge}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
+        f'<div>{live_badge}{chime_pill}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
         f'<span class="hud-pill">⚡ {get_trading_session(now)}</span><span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
         unsafe_allow_html=True,
     )
 
-    sig = overall["signal"]
     cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
     barc = G if "BULLISH" in sig else (R if "BEARISH" in sig else A)
-    gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
-    gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 
     pillar_chips = "".join(
         f'<span class="gate-chip {"gate-pass" if ok else "gate-fail"}">{"✓" if ok else "✗"} {label}</span>'
