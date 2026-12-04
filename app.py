@@ -378,6 +378,12 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
                   annotation_text="SUPPLY", annotation_position="top left", annotation_font=dict(size=9, color="#f87171"))
     fig.add_hrect(y0=res["swing_low"] - z, y1=res["swing_low"] + z, fillcolor="rgba(34,197,94,0.12)", line_width=0, row=1, col=1,
                   annotation_text="DEMAND", annotation_position="bottom left", annotation_font=dict(size=9, color="#4ade80"))
+    hi_i, lo_i = p["High"].idxmax(), p["Low"].idxmin()
+    hi, lo = float(p["High"].max()), float(p["Low"].min())
+    for rr in (0.382, 0.5, 0.618):
+        lvl = hi - rr * (hi - lo) if lo_i < hi_i else lo + rr * (hi - lo)
+        fig.add_hline(y=lvl, line=dict(color="rgba(250,204,21,.55)", width=1, dash="dot"), row=1, col=1,
+                      annotation_text=f"Pullback {rr * 100:.1f}%", annotation_position="top right", annotation_font=dict(size=9, color="#facc15"))
     last, first = float(p["Close"].iloc[-1]), float(p["Open"].iloc[0])
     tag = G if last >= first else R
     fig.add_hline(y=last, line=dict(color=tag, width=1, dash="dash"), row=1, col=1)
@@ -550,7 +556,8 @@ TV_TAPE = """<div class="tradingview-widget-container"><div class="tradingview-w
 {"symbols":[{"proName":"OANDA:XAUUSD","title":"Gold"},{"proName":"TVC:DXY","title":"DXY"},{"proName":"SP:SPX","title":"S&P 500"},{"proName":"TVC:US10Y","title":"US 10Y"},{"proName":"TVC:USOIL","title":"WTI Oil"}],
 "colorTheme":"dark","isTransparent":true,"displayMode":"adaptive","locale":"en"}
 </script></div>"""
-TV_CHART = """<div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div>
+TV_INT = {"15m": "15", "30m": "30", "1h": "60", "4h": "240"}
+TV_CHART = """<div class="tradingview-widget-container" style="height:680px;width:100%"><div class="tradingview-widget-container__widget" style="height:680px;width:100%"></div>
 <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
 {"autosize":true,"symbol":"OANDA:XAUUSD","interval":"15","timezone":"Asia/Kuala_Lumpur","theme":"dark","style":"1","locale":"en",
 "backgroundColor":"rgba(8,13,26,1)","allow_symbol_change":true,"hide_side_toolbar":false,"studies":["RSI@tv-basicstudies"],"support_host":"https://www.tradingview.com"}
@@ -566,8 +573,14 @@ def tick(label, price, chg):
 body = f'<span class="tick"><span class="live-dot"></span><b>XAUUSD</b> {gp}</span>' + "".join(tick(n.split(" (")[0], i["price"], i["chg_pct"]) for n, i in macro.items())
 components.html(TV_TAPE, height=76)
 
-with st.expander("📡 Live real-time chart (TradingView • OANDA:XAUUSD, MYT)", expanded=True):
-    components.html(TV_CHART, height=560)
+st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
+mc_a, mc_b = st.columns([1.2, 2])
+tf_pick = mc_a.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
+view_pick = mc_b.radio("View", ["Analysis chart (zones + pullback)", "Live TradingView (real-time)"], horizontal=True, key="view_pick")
+if view_pick.startswith("Analysis"):
+    st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
+else:
+    components.html(TV_CHART.replace('"interval":"15"', '"interval":"%s"' % TV_INT[tf_pick]), height=700)
 
 g1, g2 = st.columns([1, 1.5])
 g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
