@@ -10,10 +10,10 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 # ==============================================================================
-# PAGE CONFIG & STYLING
+# PAGE CONFIG & FUTURISTIC GLASSMORPHIC STYLING
 # ==============================================================================
 st.set_page_config(
-    page_title="XAUUSD Intraday Macro & Technical Desk",
+    page_title="XAUUSD Quant & Macro HUD",
     page_icon="🥇",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -24,37 +24,162 @@ MYT = ZoneInfo("Asia/Kuala_Lumpur")
 st.markdown(
     """
     <style>
-    .metric-card {
-        background: #11161f;
-        border: 1px solid #263042;
-        border-radius: 10px;
-        padding: 14px 16px;
-        margin-bottom: 10px;
+    /* Deep Space Futuristic Background */
+    .stApp {
+        background: radial-gradient(circle at 15% 10%, rgba(14, 165, 233, 0.09) 0%, transparent 40%),
+                    radial-gradient(circle at 85% 15%, rgba(245, 158, 11, 0.08) 0%, transparent 40%),
+                    linear-gradient(180deg, #050811 0%, #090f1d 100%);
+        color: #e2e8f0;
+    }
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #070b16 0%, #0b1222 100%);
+        border-right: 1px solid rgba(56, 189, 248, 0.16);
+    }
+
+    /* Futuristic HUD Header Bar */
+    .hud-header {
+        background: rgba(15, 23, 42, 0.65);
+        backdrop-filter: blur(14px);
+        border: 1px solid rgba(56, 189, 248, 0.22);
+        border-radius: 14px;
+        padding: 14px 20px;
+        margin-bottom: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    }
+    .hud-title {
+        font-size: 1.55rem;
+        font-weight: 800;
+        letter-spacing: 0.4px;
+        background: linear-gradient(90deg, #facc15 0%, #38bdf8 60%, #a855f7 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin: 0;
+    }
+    .hud-pill {
+        display: inline-block;
+        padding: 4px 11px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #7dd3fc;
+        margin-left: 6px;
+    }
+
+    /* Signal HUD Banners */
+    .signal-bull, .signal-bear, .signal-wait {
+        backdrop-filter: blur(16px);
+        border-radius: 16px;
+        padding: 20px 24px;
+        margin-bottom: 16px;
+        position: relative;
+        overflow: hidden;
     }
     .signal-bull {
-        background: linear-gradient(135deg, #0b3d24 0%, #115e38 100%);
-        border: 1px solid #22c55e;
-        border-radius: 12px;
-        padding: 18px;
-        color: #f0fdf4;
+        background: linear-gradient(135deg, rgba(6, 78, 59, 0.62) 0%, rgba(15, 23, 42, 0.85) 100%);
+        border: 1px solid rgba(34, 197, 94, 0.65);
+        box-shadow: 0 0 28px rgba(34, 197, 94, 0.18);
+        color: #ecfdf5;
     }
     .signal-bear {
-        background: linear-gradient(135deg, #450a0a 0%, #7f1d1d 100%);
-        border: 1px solid #ef4444;
-        border-radius: 12px;
-        padding: 18px;
+        background: linear-gradient(135deg, rgba(127, 29, 29, 0.62) 0%, rgba(15, 23, 42, 0.85) 100%);
+        border: 1px solid rgba(239, 68, 68, 0.65);
+        box-shadow: 0 0 28px rgba(239, 68, 68, 0.18);
         color: #fef2f2;
     }
     .signal-wait {
-        background: linear-gradient(135deg, #3b2f0b 0%, #6b4f10 100%);
-        border: 1px solid #f59e0b;
-        border-radius: 12px;
-        padding: 18px;
+        background: linear-gradient(135deg, rgba(120, 53, 15, 0.58) 0%, rgba(15, 23, 42, 0.85) 100%);
+        border: 1px solid rgba(245, 158, 11, 0.65);
+        box-shadow: 0 0 28px rgba(245, 158, 11, 0.15);
         color: #fffbeb;
     }
-    .small-muted {
-        color: #9ca3af;
-        font-size: 0.85rem;
+    .conf-bar-bg {
+        width: 160px;
+        height: 7px;
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        margin-top: 6px;
+        margin-left: auto;
+        overflow: hidden;
+    }
+
+    /* Glassmorphic Intermarket & Macro Cards */
+    .glass-card {
+        background: rgba(15, 23, 42, 0.62);
+        backdrop-filter: blur(12px);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 14px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+        transition: border-color 0.2s ease, transform 0.2s ease;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+    }
+    .glass-card:hover {
+        border-color: rgba(56, 189, 248, 0.45);
+    }
+    .card-label {
+        font-size: 0.78rem;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        color: #94a3b8;
+        font-weight: 600;
+    }
+    .card-price {
+        font-size: 1.65rem;
+        font-weight: 800;
+        color: #f8fafc;
+        margin: 4px 0;
+        font-variant-numeric: tabular-nums;
+    }
+    .badge-up {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background: rgba(34, 197, 94, 0.16);
+        color: #4ade80;
+        border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    .badge-down {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background: rgba(239, 68, 68, 0.16);
+        color: #f87171;
+        border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+    .badge-flat {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background: rgba(148, 163, 184, 0.16);
+        color: #cbd5e1;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+    }
+    .impact-line {
+        font-size: 0.80rem;
+        color: #cbd5e1;
+        margin-top: 8px;
+    }
+    .section-title {
+        font-size: 1.15rem;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        color: #f1f5f9;
+        border-left: 3px solid #38bdf8;
+        padding-left: 10px;
+        margin: 14px 0 10px 0;
     }
     </style>
     """,
@@ -63,7 +188,7 @@ st.markdown(
 
 
 # ==============================================================================
-# SESSION & TIME HELPERS (MYT GMT+8)
+# SESSION & TIME HELPERS (MYT GMT+8, 12-HOUR FORMAT)
 # ==============================================================================
 def get_myt_now() -> dt.datetime:
     return dt.datetime.now(MYT)
@@ -76,7 +201,7 @@ def get_trading_session(myt_now: dt.datetime) -> str:
     elif 15 <= h < 20:
         return "London Session"
     elif 20 <= h < 24:
-        return "London / New York Overlap (High Volatility)"
+        return "London / NY Overlap (High Volatility)"
     elif 0 <= h < 5:
         return "New York Session"
     else:
@@ -168,10 +293,10 @@ def fetch_xauusd_timeframes(gold_ticker: str, price_offset: float = 0.0) -> dict
 def fetch_macro_assets() -> dict[str, dict]:
     """Fetch DXY, S&P 500, US 10Y Yield, and WTI Oil from Yahoo Finance."""
     assets = {
-        "DXY (US Dollar Index)": {"tickers": ["DX-Y.NYB", "UUP"], "gold_inverse": True},
-        "S&P 500": {"tickers": ["^GSPC"], "gold_inverse": False},
-        "US 10Y Yield Bond": {"tickers": ["^TNX"], "gold_inverse": True},
-        "WTI Crude Oil": {"tickers": ["CL=F"], "gold_inverse": False},
+        "DXY (US Dollar)": {"tickers": ["DX-Y.NYB", "UUP"]},
+        "S&P 500": {"tickers": ["^GSPC"]},
+        "US 10Y Yield": {"tickers": ["^TNX"]},
+        "WTI Crude Oil": {"tickers": ["CL=F"]},
     }
     results = {}
     for name, cfg in assets.items():
@@ -199,7 +324,7 @@ def fetch_macro_assets() -> dict[str, dict]:
         ema20 = df["Close"].ewm(span=20, adjust=False).mean().iloc[-1]
         trend = "Bullish" if last_close > ema20 and chg_pct > 0.05 else ("Bearish" if last_close < ema20 and chg_pct < -0.05 else "Neutral")
 
-        if name in ("DXY (US Dollar Index)", "US 10Y Yield Bond"):
+        if name in ("DXY (US Dollar)", "US 10Y Yield"):
             if trend == "Bullish":
                 gold_impact = "Bearish for Gold"
             elif trend == "Bearish":
@@ -208,16 +333,16 @@ def fetch_macro_assets() -> dict[str, dict]:
                 gold_impact = "Neutral"
         elif name == "WTI Crude Oil":
             if trend == "Bullish":
-                gold_impact = "Bullish (Inflation/Risk)"
+                gold_impact = "Bullish (Inflation)"
             elif trend == "Bearish":
                 gold_impact = "Bearish (Disinflation)"
             else:
                 gold_impact = "Neutral"
         else:
             if trend == "Bearish":
-                gold_impact = "Bullish (Risk-Off Flow)"
+                gold_impact = "Bullish (Risk-Off)"
             elif trend == "Bullish":
-                gold_impact = "Neutral / Mildly Bearish (Risk-On)"
+                gold_impact = "Bearish (Risk-On)"
             else:
                 gold_impact = "Neutral"
 
@@ -319,37 +444,35 @@ def fetch_us_macro_fred() -> dict:
 
 @st.cache_data(ttl=900)
 def fetch_economic_calendar() -> pd.DataFrame:
-    """Fetch public weekly USD economic calendar JSON (no API key required)."""
-    urls = [
-        ("This Week", "https://nfs.faireconomy.media/ff_calendar_thisweek.json"),
-    ]
+    """Fetch public weekly USD economic calendar JSON (12-hour MYT format, no API key required)."""
+    url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     rows = []
     headers = {"User-Agent": "Mozilla/5.0"}
-    for label, url in urls:
-        try:
-            resp = requests.get(url, headers=headers, timeout=10)
-            if resp.status_code == 200:
-                data = resp.json()
-                for item in data:
-                    if item.get("country") == "USD" and item.get("impact") in ("High", "Medium"):
-                        dt_str = item.get("date", "")
-                        try:
-                            dt_parsed = pd.to_datetime(dt_str).tz_convert(MYT).strftime("%Y-%m-%d %H:%M MYT")
-                        except Exception:
-                            dt_parsed = dt_str
-                        rows.append(
-                            {
-                                "Window": label,
-                                "Time (MYT)": dt_parsed,
-                                "Event": item.get("title", ""),
-                                "Impact": item.get("impact", ""),
-                                "Actual": item.get("actual", "") or "—",
-                                "Forecast": item.get("forecast", "") or "—",
-                                "Previous": item.get("previous", "") or "—",
-                            }
-                        )
-        except Exception:
-            continue
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code == 200:
+            data = resp.json()
+            for item in data:
+                if item.get("country") == "USD" and item.get("impact") in ("High", "Medium"):
+                    dt_str = item.get("date", "")
+                    try:
+                        dt_parsed = pd.to_datetime(dt_str).tz_convert(MYT).strftime("%Y-%m-%d %I:%M %p MYT")
+                    except Exception:
+                        dt_parsed = dt_str
+                    imp = item.get("impact", "")
+                    imp_badge = "🔴 High" if imp == "High" else "🟠 Medium"
+                    rows.append(
+                        {
+                            "Time (MYT)": dt_parsed,
+                            "Event": item.get("title", ""),
+                            "Impact": imp_badge,
+                            "Actual": item.get("actual", "") or "—",
+                            "Forecast": item.get("forecast", "") or "—",
+                            "Previous": item.get("previous", "") or "—",
+                        }
+                    )
+    except Exception:
+        pass
     return pd.DataFrame(rows)
 
 
@@ -497,8 +620,8 @@ def compute_overall_prediction(
     tech_score = sum(tf_results[tf]["score"] * w for tf, w in weights.items())
 
     macro_score = 0
-    dxy_imp = macro_assets.get("DXY (US Dollar Index)", {}).get("gold_impact", "Neutral")
-    tnx_imp = macro_assets.get("US 10Y Yield Bond", {}).get("gold_impact", "Neutral")
+    dxy_imp = macro_assets.get("DXY (US Dollar)", {}).get("gold_impact", "Neutral")
+    tnx_imp = macro_assets.get("US 10Y Yield", {}).get("gold_impact", "Neutral")
     oil_imp = macro_assets.get("WTI Crude Oil", {}).get("gold_impact", "Neutral")
 
     if "Bullish" in dxy_imp:
@@ -561,12 +684,18 @@ def compute_overall_prediction(
 
 
 def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
-    """Create a clean, simple candlestick + EMA20/50 + MLSR level chart without legend overlap."""
+    """Create a futuristic dark-space candlestick + EMA20/50 + MLSR level chart in 12h MYT format."""
     df = tf_res.get("df", pd.DataFrame())
     tf_label = tf_res["tf"]
     if df.empty:
         fig = go.Figure()
-        fig.update_layout(title=f"XAUUSD {tf_label} — No data available", height=height, template="plotly_dark")
+        fig.update_layout(
+            title=f"XAUUSD {tf_label} — No data available",
+            height=height,
+            template="plotly_dark",
+            paper_bgcolor="rgba(11, 17, 32, 0.55)",
+            plot_bgcolor="rgba(5, 8, 17, 0.85)",
+        )
         return fig
 
     plot_df = df.tail(80)
@@ -599,7 +728,7 @@ def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
             y=plot_df["EMA20"],
             mode="lines",
             name="EMA 20",
-            line=dict(color="#facc15", width=1.4),
+            line=dict(color="#facc15", width=1.5),
         ),
         row=1,
         col=1,
@@ -611,7 +740,7 @@ def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
             y=plot_df["EMA50"],
             mode="lines",
             name="EMA 50",
-            line=dict(color="#38bdf8", width=1.4),
+            line=dict(color="#38bdf8", width=1.5),
         ),
         row=1,
         col=1,
@@ -653,12 +782,14 @@ def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
 
     fig.update_layout(
         title=dict(
-            text=f"XAUUSD {tf_label.upper()} | {tf_res['bias']} (RSI {tf_res['rsi']:.1f} | {tf_res['structure']})",
+            text=f"XAUUSD {tf_label.upper()}  •  {tf_res['bias']}  (RSI {tf_res['rsi']:.1f} | {tf_res['structure']})",
             x=0.01,
             y=0.97,
-            font=dict(size=14),
+            font=dict(size=13.5, color="#f1f5f9"),
         ),
         template="plotly_dark",
+        paper_bgcolor="rgba(11, 17, 32, 0.55)",
+        plot_bgcolor="rgba(5, 8, 17, 0.85)",
         height=height,
         margin=dict(l=10, r=10, t=72, b=10),
         xaxis_rangeslider_visible=False,
@@ -671,6 +802,11 @@ def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
             font=dict(size=11),
         ),
     )
+    fig.update_xaxes(
+        gridcolor="rgba(148, 163, 184, 0.08)",
+        tickformat="%I:%M %p<br>%b %d",
+    )
+    fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.08)")
     return fig
 
 
@@ -684,10 +820,16 @@ def make_macro_chart(
     target_label: str = "",
     height: int = 290,
 ) -> go.Figure:
-    """Create a clean dark-mode Plotly trend chart for US Macro indicators (NFP, GDP, Unemployment, Core PCE)."""
+    """Create a futuristic dark-space Plotly trend chart for US Macro indicators."""
     fig = go.Figure()
     if series_df is None or series_df.empty:
-        fig.update_layout(title=f"{title} — No data", template="plotly_dark", height=height)
+        fig.update_layout(
+            title=f"{title} — No data",
+            template="plotly_dark",
+            height=height,
+            paper_bgcolor="rgba(11, 17, 32, 0.55)",
+            plot_bgcolor="rgba(5, 8, 17, 0.85)",
+        )
         return fig
 
     if chart_type == "bar":
@@ -726,13 +868,17 @@ def make_macro_chart(
         )
 
     fig.update_layout(
-        title=dict(text=title, x=0.01, y=0.95, font=dict(size=13)),
+        title=dict(text=title, x=0.01, y=0.95, font=dict(size=13, color="#f1f5f9")),
         yaxis_title=y_label,
         template="plotly_dark",
+        paper_bgcolor="rgba(11, 17, 32, 0.55)",
+        plot_bgcolor="rgba(5, 8, 17, 0.85)",
         height=height,
         margin=dict(l=10, r=10, t=44, b=10),
         showlegend=False,
     )
+    fig.update_xaxes(gridcolor="rgba(148, 163, 184, 0.08)")
+    fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.08)")
     return fig
 
 
@@ -747,8 +893,8 @@ live_basis = fetch_live_spot_basis()
 # SIDEBAR CONTROLS (ZERO API KEYS)
 # ==============================================================================
 with st.sidebar:
-    st.title("⚙️ Desk Settings")
-    st.caption("100% Open-Source Data • No API Keys Needed")
+    st.title("⚡ Desk Controls")
+    st.caption("100% Open-Source • Zero API Keys")
 
     gold_source = st.selectbox(
         "Gold Feed (Yahoo Finance)",
@@ -806,7 +952,7 @@ with st.sidebar:
 myt_now = get_myt_now()
 session_name = get_trading_session(myt_now)
 
-with st.spinner("Loading live XAUUSD, Macro Assets (DXY, S&P, US10Y, WTI), & US Economic Data..."):
+with st.spinner("Syncing XAUUSD, Macro Assets & US Economic Data..."):
     tf_raw = fetch_xauusd_timeframes(gold_source, price_offset=active_offset)
     if tf_raw["15m"].empty and gold_source == "GC=F":
         tf_raw = fetch_xauusd_timeframes("XAUUSD=X", price_offset=0.0)
@@ -818,35 +964,54 @@ with st.spinner("Loading live XAUUSD, Macro Assets (DXY, S&P, US10Y, WTI), & US 
 
 
 # ==============================================================================
-# HEADER & OVERALL XAUUSD PREDICTION BANNER
+# FUTURISTIC HUD HEADER & PREDICTION BANNER
 # ==============================================================================
-st.title("🥇 XAUUSD Intraday Macro & Technical Desk")
-offset_note = f" | Spot Offset: `{active_offset:+.2f}`" if active_offset != 0.0 else ""
-st.caption(
-    f"🕒 **{myt_now.strftime('%Y-%m-%d %H:%M MYT (GMT+8)')}**  |  Session: **{session_name}**  |  Feed: `{gold_source}`{offset_note}"
+offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset != 0.0 else ""
+st.markdown(
+    f"""
+    <div class="hud-header">
+        <div>
+            <div class="hud-title">🥇 XAUUSD QUANT & MACRO HUD</div>
+            <div style="font-size:0.84rem; color:#94a3b8; margin-top:2px;">
+                Institutional Intraday Desk • 12-Hour Malaysia Time (MYT)
+            </div>
+        </div>
+        <div>
+            <span class="hud-pill">🕒 {myt_now.strftime('%Y-%m-%d %I:%M %p MYT')}</span>
+            <span class="hud-pill">⚡ {session_name}</span>
+            <span class="hud-pill">📡 {gold_source}</span>
+            {offset_pill}
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
 sig = overall["signal"]
 banner_cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
+bar_color = "#22c55e" if "BULLISH" in sig else ("#ef4444" if "BEARISH" in sig else "#f59e0b")
 gold_price = tf_analysis["15m"]["close"]
 gold_price_str = f"${gold_price:,.2f}" if gold_price else "N/A"
 
 st.markdown(
     f"""
     <div class="{banner_cls}">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
             <div>
-                <div style="font-size:0.9rem; opacity:0.85;">XAUUSD TREND PREDICTION</div>
-                <div style="font-size:2.0rem; font-weight:800;">{sig}</div>
-                <div style="font-size:1.0rem; margin-top:4px;">
-                    <b>Directional Edge:</b> {overall['edge']} &nbsp;|&nbsp;
+                <div style="font-size:0.82rem; letter-spacing:1.2px; opacity:0.8; font-weight:700;">AI TREND PREDICTION ENGINE</div>
+                <div style="font-size:2.2rem; font-weight:900; letter-spacing:0.6px;">{sig}</div>
+                <div style="font-size:0.98rem; margin-top:4px; opacity:0.95;">
+                    <b>Directional Edge:</b> {overall['edge']} &nbsp;•&nbsp;
                     <b>Next Action:</b> {overall['action']}
                 </div>
             </div>
             <div style="text-align:right;">
-                <div style="font-size:0.9rem; opacity:0.85;">LIVE PRICE</div>
-                <div style="font-size:1.8rem; font-weight:700;">{gold_price_str}</div>
-                <div style="font-size:0.95rem;">Confidence: <b>{overall['confidence']}%</b></div>
+                <div style="font-size:0.82rem; letter-spacing:1px; opacity:0.8; font-weight:700;">LIVE XAUUSD</div>
+                <div style="font-size:2.0rem; font-weight:800; font-variant-numeric:tabular-nums;">{gold_price_str}</div>
+                <div style="font-size:0.92rem; margin-top:2px;">Confidence: <b>{overall['confidence']}%</b></div>
+                <div class="conf-bar-bg">
+                    <div style="width:{overall['confidence']}%; height:100%; background:{bar_color}; border-radius:999px;"></div>
+                </div>
             </div>
         </div>
     </div>
@@ -854,32 +1019,40 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.write("")
-
 
 # ==============================================================================
-# SECTION 1: INTERMARKET CORRELATION (DXY - S&P 500 - US 10Y YIELD - WTI OIL)
+# SECTION 1: INTERMARKET CORRELATION GLASS CARDS
 # ==============================================================================
-st.subheader("🌍 Intermarket Drivers: DXY • S&P 500 • US 10Y Yield Bond • WTI Oil")
+st.markdown('<div class="section-title">🌍 Intermarket Drivers: DXY • S&P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
 cols = st.columns(4)
 for idx, (name, info) in enumerate(macro_assets.items()):
     with cols[idx]:
         price_val = f"{info['price']:,.2f}" if info["price"] is not None else "N/A"
-        delta_val = f"{info['chg_pct']:+.2f}%"
-        st.metric(label=f"{name} ({info['ticker']})", value=price_val, delta=delta_val)
-        st.caption(f"Trend: **{info['trend']}** → **{info['gold_impact']}**")
+        chg = info["chg_pct"]
+        badge_cls = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
+        arrow = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
+        st.markdown(
+            f"""
+            <div class="glass-card">
+                <div class="card-label">{name} ({info['ticker']})</div>
+                <div class="card-price">{price_val}</div>
+                <span class="{badge_cls}">{arrow} {chg:+.2f}%</span>
+                <div class="impact-line">Trend: <b>{info['trend']}</b> → <b>{info['gold_impact']}</b></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 # ==============================================================================
-# SECTION 2: NFP FORECAST & LAST WEEK AMERICA ECONOMICS (GDP, PCE, NFP)
+# SECTION 2: NFP FORECAST & US MACRO ECONOMICS (GDP, PCE, NFP)
 # ==============================================================================
-st.divider()
-st.subheader("🇺🇸 US Macro Desk: NFP Forecast & Last Week America Economics (GDP • PCE • NFP)")
+st.markdown('<div class="section-title">🇺🇸 US Macro Desk: NFP Forecast & America Economics (GDP • PCE • NFP)</div>', unsafe_allow_html=True)
 
-left_col, right_col = st.columns([1.1, 1.4])
+left_col, right_col = st.columns([1.05, 1.45])
 
 with left_col:
-    st.markdown("#### 📌 NFP Playbook & Latest Release")
+    st.markdown("##### 📌 NFP Playbook & Latest Release")
     st.success("**NFP WEAK** (Actual < Forecast) → **GOLD RISE (Bullish XAUUSD)**")
     st.error("**NFP STRONG** (Actual > Forecast) → **GOLD FALL (Bearish XAUUSD)**")
 
@@ -891,48 +1064,58 @@ with left_col:
 
     m1, m2 = st.columns(2)
     with m1:
-        st.metric(
-            "US NFP (PAYEMS Change)",
-            f"{nfp['latest']:+,.0f}K" if nfp else "N/A",
-            delta=f"Prev: {nfp['previous']:+,.0f}K" if nfp and nfp.get("previous") is not None else None,
-        )
-        st.metric(
-            "US Real GDP (QoQ Ann.)",
-            f"{gdp['latest']:.1f}%" if gdp else "N/A",
-            delta=f"Prev: {gdp['previous']:.1f}%" if gdp and gdp.get("previous") is not None else None,
+        st.markdown(
+            f"""
+            <div class="glass-card">
+                <div class="card-label">US NFP (PAYEMS Change)</div>
+                <div class="card-price">{f"{nfp['latest']:+,.0f}K" if nfp else "N/A"}</div>
+                <span class="badge-flat">Prev: {f"{nfp['previous']:+,.0f}K" if nfp and nfp.get('previous') is not None else "N/A"}</span>
+            </div>
+            <div class="glass-card">
+                <div class="card-label">US Real GDP (QoQ Ann.)</div>
+                <div class="card-price">{f"{gdp['latest']:.1f}%" if gdp else "N/A"}</div>
+                <span class="badge-flat">Prev: {f"{gdp['previous']:.1f}%" if gdp and gdp.get('previous') is not None else "N/A"}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
     with m2:
-        st.metric(
-            "US Unemployment Rate",
-            f"{unrate['latest']:.1f}%" if unrate else "N/A",
-            delta=f"Prev: {unrate['previous']:.1f}%" if unrate and unrate.get("previous") is not None else None,
-        )
-        st.metric(
-            "US Core PCE Inflation",
-            f"{cpce['yoy']:.2f}% YoY" if cpce else "N/A",
-            delta=f"{cpce['mom']:+.2f}% MoM" if cpce else None,
+        st.markdown(
+            f"""
+            <div class="glass-card">
+                <div class="card-label">US Unemployment Rate</div>
+                <div class="card-price">{f"{unrate['latest']:.1f}%" if unrate else "N/A"}</div>
+                <span class="badge-flat">Prev: {f"{unrate['previous']:.1f}%" if unrate and unrate.get('previous') is not None else "N/A"}</span>
+            </div>
+            <div class="glass-card">
+                <div class="card-label">US Core PCE Inflation</div>
+                <div class="card-price">{f"{cpce['yoy']:.2f}% YoY" if cpce else "N/A"}</div>
+                <span class="badge-flat">{f"{cpce['mom']:+.2f}% MoM" if cpce else "N/A"}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
 
     if pce:
         st.caption(
             f"Headline PCE: **{pce['yoy']:.2f}% YoY** ({pce['mom']:+.2f}% MoM) • "
-            f"FRED Data Updated: {nfp.get('date', 'N/A')} (NFP), {gdp.get('date', 'N/A')} (GDP), {pce.get('date', 'N/A')} (PCE)"
+            f"FRED Updated: {nfp.get('date', 'N/A')} (NFP), {gdp.get('date', 'N/A')} (GDP), {pce.get('date', 'N/A')} (PCE)"
         )
 
 with right_col:
-    st.markdown("#### 🗓️ Live US Economic Calendar (This Week)")
+    st.markdown("##### 🗓️ Live US Economic Calendar (12-Hour MYT)")
     if not econ_cal.empty:
-        st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=310)
+        st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=345)
     else:
         st.warning("Public weekly calendar feed temporarily rate-limited. FRED GDP, PCE, and NFP data on the left remain live.")
 
-st.markdown("#### 📈 US Macro Trend Charts (NFP • Real GDP • Unemployment • Core PCE)")
+st.markdown("##### 📈 US Macro Trend Charts (NFP • Real GDP • Unemployment • Core PCE)")
 mc1, mc2 = st.columns(2)
 with mc1:
     st.plotly_chart(
         make_macro_chart(
             nfp.get("series"),
-            title=f"US NFP Monthly Change (PAYEMS) | Latest: {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change",
+            title=f"US NFP Monthly Change (PAYEMS) • Latest: {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change",
             y_label="Jobs (K)",
             chart_type="bar",
         ),
@@ -941,7 +1124,7 @@ with mc1:
     st.plotly_chart(
         make_macro_chart(
             unrate.get("series"),
-            title=f"US Unemployment Rate (%) | Latest: {unrate['latest']:.1f}%" if unrate else "US Unemployment Rate",
+            title=f"US Unemployment Rate (%) • Latest: {unrate['latest']:.1f}%" if unrate else "US Unemployment Rate",
             y_label="Percent (%)",
             chart_type="line",
             line_color="#38bdf8",
@@ -952,7 +1135,7 @@ with mc2:
     st.plotly_chart(
         make_macro_chart(
             gdp.get("series"),
-            title=f"US Real GDP Growth (QoQ Ann. %) | Latest: {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth",
+            title=f"US Real GDP Growth (QoQ Ann. %) • Latest: {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth",
             y_label="GDP %",
             chart_type="bar",
         ),
@@ -961,7 +1144,7 @@ with mc2:
     st.plotly_chart(
         make_macro_chart(
             cpce.get("series"),
-            title=f"US Core PCE Inflation (YoY %) | Latest: {cpce['yoy']:.2f}%" if cpce else "US Core PCE Inflation",
+            title=f"US Core PCE Inflation (YoY %) • Latest: {cpce['yoy']:.2f}%" if cpce else "US Core PCE Inflation",
             y_label="Core PCE %",
             chart_type="line",
             line_color="#facc15",
@@ -975,8 +1158,7 @@ with mc2:
 # ==============================================================================
 # SECTION 3: SEPARATE TIMEFRAME CHARTS (15m / 30m / 1h / 4h)
 # ==============================================================================
-st.divider()
-st.subheader("📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)")
+st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
 
 tf_rows = []
 for tf in ["4h", "1h", "30m", "15m"]:
