@@ -1,10 +1,3 @@
-"""hud_visuals.py - drop-in visual upgrade for the XAUUSD Quant & Macro HUD.
-
-Place next to your app file. Adds: terminal-grade typography, live ticker tape,
-confidence gauge, multi-timeframe heatmap, macro sparklines and a pro candlestick
-chart (Bollinger bands, ATR supply/demand zones, last-price tag, RSI pane,
-weekend gaps removed).
-"""
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
