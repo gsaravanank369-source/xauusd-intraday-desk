@@ -1,5 +1,6 @@
 import datetime as dt
 from zoneinfo import ZoneInfo
+import re
 import requests
 import numpy as np
 import pandas as pd
@@ -70,7 +71,6 @@ def get_myt_now() -> dt.datetime:
 
 def get_trading_session(myt_now: dt.datetime) -> str:
     h = myt_now.hour
-    # MYT (GMT+8) major FX/Gold sessions
     if 8 <= h < 15:
         return "Asian Session (Tokyo/SG)"
     elif 15 <= h < 20:
@@ -112,11 +112,33 @@ def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=120)
-def fetch_xauusd_timeframes(gold_ticker: str) -> dict[str, pd.DataFrame]:
-    """Fetch 15m, 30m, 1h natively and resample 1h -> 4h cleanly."""
+def fetch_live_spot_basis() -> float | None:
+    """Estimate live Spot (XAUUSD=X) minus Futures (GC=F) basis in USD."""
+    df_spot = fetch_ohlcv("XAUUSD=X", interval="15m", period="1d")
+    df_fut = fetch_ohlcv("GC=F", interval="15m", period="1d")
+    if not df_spot.empty and not df_fut.empty:
+        return round(float(df_spot["Close"].iloc[-1]) - float(df_fut["Close"].iloc[-1]), 2)
+    return None
+
+
+@st.cache_data(ttl=120)
+def fetch_xauusd_timeframes(gold_ticker: str, price_offset: float = 0.0) -> dict[str, pd.DataFrame]:
+    """Fetch 15m, 30m, 1h natively and resample 1h -> 4h cleanly, applying optional spot offset."""
     df_15m = fetch_ohlcv(gold_ticker, interval="15m", period="5d")
     df_30m = fetch_ohlcv(gold_ticker, interval="30m", period="10d")
     df_1h = fetch_ohlcv(gold_ticker, interval="1h", period="30d")
+
+    def apply_offset(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty or price_offset == 0.0:
+            return df
+        shifted = df.copy()
+        for col in ("Open", "High", "Low", "Close"):
+            shifted[col] = shifted[col] + price_offset
+        return shifted
+
+    df_15m = apply_offset(df_15m)
+    df_30m = apply_offset(df_30m)
+    df_1h = apply_offset(df_1h)
 
     df_4h = pd.DataFrame()
     if not df_1h.empty:
@@ -177,7 +199,6 @@ def fetch_macro_assets() -> dict[str, dict]:
         ema20 = df["Close"].ewm(span=20, adjust=False).mean().iloc[-1]
         trend = "Bullish" if last_close > ema20 and chg_pct > 0.05 else ("Bearish" if last_close < ema20 and chg_pct < -0.05 else "Neutral")
 
-        # Correlation logic for XAUUSD
         if name in ("DXY (US Dollar Index)", "US 10Y Yield Bond"):
             if trend == "Bullish":
                 gold_impact = "Bearish for Gold"
@@ -186,7 +207,6 @@ def fetch_macro_assets() -> dict[str, dict]:
             else:
                 gold_impact = "Neutral"
         elif name == "WTI Crude Oil":
-            # Higher oil = inflation/geopolitical risk -> mildly supportive for Gold
             if trend == "Bullish":
                 gold_impact = "Bullish (Inflation/Risk)"
             elif trend == "Bearish":
@@ -194,7 +214,6 @@ def fetch_macro_assets() -> dict[str, dict]:
             else:
                 gold_impact = "Neutral"
         else:
-            # S&P 500: sharp selloff = risk-off safe-haven Gold bid; strong rally = risk-on
             if trend == "Bearish":
                 gold_impact = "Bullish (Risk-Off Flow)"
             elif trend == "Bullish":
@@ -294,7 +313,6 @@ def fetch_economic_calendar() -> pd.DataFrame:
     """Fetch public weekly USD economic calendar JSON (no API key required)."""
     urls = [
         ("This Week", "https://nfs.faireconomy.media/ff_calendar_thisweek.json"),
-        ("Last Week", "https://nfs.faireconomy.media/ff_calendar_lastweek.json"),
     ]
     rows = []
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -324,6 +342,29 @@ def fetch_economic_calendar() -> pd.DataFrame:
         except Exception:
             continue
     return pd.DataFrame(rows)
+
+
+def extract_nfp_from_calendar(econ_cal: pd.DataFrame) -> tuple[float, float]:
+    """Extract NFP Forecast and Actual (in K jobs) from calendar if present."""
+    default_f, default_a = 180.0, 180.0
+    if econ_cal.empty:
+        return default_f, default_a
+    nfp_rows = econ_cal[econ_cal["Event"].str.contains("Non-Farm", case=False, na=False)]
+    if nfp_rows.empty:
+        return default_f, default_a
+    row = nfp_rows.iloc[0]
+
+    def parse_k(val: str) -> float | None:
+        if not val or val == "—":
+            return None
+        m = re.search(r"(-?\d+(?:\.\d+)?)", str(val).replace(",", ""))
+        return float(m.group(1)) if m else None
+
+    f_val = parse_k(row.get("Forecast", ""))
+    a_val = parse_k(row.get("Actual", ""))
+    forecast_k = f_val if f_val is not None else default_f
+    actual_k = a_val if a_val is not None else forecast_k
+    return forecast_k, actual_k
 
 
 # ==============================================================================
@@ -364,12 +405,10 @@ def analyze_timeframe(df: pd.DataFrame, tf_label: str) -> dict:
     ema50 = float(work["EMA50"].iloc[-1])
     rsi = float(work["RSI"].iloc[-1]) if pd.notna(work["RSI"].iloc[-1]) else 50.0
 
-    # MLSR Swing High / Low over recent 20 candles
     recent = work.tail(20)
     swing_high = float(recent["High"].max())
     swing_low = float(recent["Low"].min())
 
-    # Simple Structure (last 10 vs prior 10)
     if len(work) >= 20:
         h1 = float(work["High"].iloc[-10:].max())
         h0 = float(work["High"].iloc[-20:-10].max())
@@ -384,15 +423,13 @@ def analyze_timeframe(df: pd.DataFrame, tf_label: str) -> dict:
     else:
         structure = "Neutral"
 
-    # Buy vs Sell Volume Delta proxy using candle range pressure
     rng = (recent["High"] - recent["Low"]).replace(0, np.nan)
     buy_ratio = ((recent["Close"] - recent["Low"]) / rng).fillna(0.5).clip(0, 1)
-    vols = recent["Volume"].replace(0, 1)  # fallback to 1 if futures/FX tick volume is 0
+    vols = recent["Volume"].replace(0, 1)
     buy_vol = float((vols * buy_ratio).sum())
     total_vol = float(vols.sum())
     buy_vol_pct = (buy_vol / total_vol) * 100 if total_vol > 0 else 50.0
 
-    # Score (-100 to +100)
     score = 0
     if close > ema20 > ema50:
         score += 40
@@ -408,9 +445,9 @@ def analyze_timeframe(df: pd.DataFrame, tf_label: str) -> dict:
     elif "Bearish" in structure:
         score -= 25
 
-    if rsi >= 55 and rsi < 75:
+    if 55 <= rsi < 75:
         score += 20
-    elif rsi <= 45 and rsi > 25:
+    elif 25 < rsi <= 45:
         score -= 20
 
     if buy_vol_pct >= 55:
@@ -450,7 +487,6 @@ def compute_overall_prediction(
     weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
     tech_score = sum(tf_results[tf]["score"] * w for tf, w in weights.items())
 
-    # Macro alignment score (-30 to +30)
     macro_score = 0
     dxy_imp = macro_assets.get("DXY (US Dollar Index)", {}).get("gold_impact", "Neutral")
     tnx_imp = macro_assets.get("US 10Y Yield Bond", {}).get("gold_impact", "Neutral")
@@ -471,7 +507,6 @@ def compute_overall_prediction(
     elif "Bearish" in oil_imp:
         macro_score -= 8
 
-    # NFP bias (-15 to +15)
     nfp_score = 0
     if "RISE" in nfp_bias or "BULLISH" in nfp_bias:
         nfp_score = 15
@@ -481,7 +516,6 @@ def compute_overall_prediction(
     total_raw = tech_score * 0.65 + (macro_score + nfp_score) * 0.80
     confidence = min(98, max(20, int(abs(total_raw) + 35)))
 
-    # Strict alignment check: 1h and 15m shouldn't directly oppose
     s_1h = tf_results["1h"]["score"]
     s_15m = tf_results["15m"]["score"]
     aligned = (s_1h > 15 and s_15m > 15) or (s_1h < -15 and s_15m < -15)
@@ -517,8 +551,8 @@ def compute_overall_prediction(
     }
 
 
-def make_tf_chart(tf_res: dict, height: int = 380) -> go.Figure:
-    """Create a clean, simple candlestick + EMA20/50 + MLSR level chart."""
+def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
+    """Create a clean, simple candlestick + EMA20/50 + MLSR level chart without legend overlap."""
     df = tf_res.get("df", pd.DataFrame())
     tf_label = tf_res["tf"]
     if df.empty:
@@ -609,15 +643,34 @@ def make_tf_chart(tf_res: dict, height: int = 380) -> go.Figure:
     )
 
     fig.update_layout(
-        title=f"XAUUSD {tf_label.upper()} | {tf_res['bias']} (RSI {tf_res['rsi']:.1f} | {tf_res['structure']})",
+        title=dict(
+            text=f"XAUUSD {tf_label.upper()} | {tf_res['bias']} (RSI {tf_res['rsi']:.1f} | {tf_res['structure']})",
+            x=0.01,
+            y=0.97,
+            font=dict(size=14),
+        ),
         template="plotly_dark",
         height=height,
-        margin=dict(l=10, r=10, t=42, b=10),
+        margin=dict(l=10, r=10, t=72, b=10),
         xaxis_rangeslider_visible=False,
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0.0,
+            font=dict(size=11),
+        ),
     )
     return fig
 
+
+# ==============================================================================
+# PRE-FETCH CALENDAR & BASIS FOR SIDEBAR DEFAULTS
+# ==============================================================================
+econ_cal = fetch_economic_calendar()
+cal_forecast_k, cal_actual_k = extract_nfp_from_calendar(econ_cal)
+live_basis = fetch_live_spot_basis()
 
 # ==============================================================================
 # SIDEBAR CONTROLS (ZERO API KEYS)
@@ -633,6 +686,27 @@ with st.sidebar:
         help="GC=F (COMEX Gold Futures) has reliable intraday volume; XAUUSD=X is Spot FX proxy.",
     )
 
+    auto_spot_sync = False
+    manual_offset = 0.0
+    if gold_source == "GC=F":
+        auto_spot_sync = st.checkbox(
+            "Auto-Sync GC=F to Spot Price (XAUUSD=X)",
+            value=False,
+            help=f"Automatically shifts GC=F prices by live Spot-Futures spread ({live_basis:+.2f} USD) while keeping GC=F volume."
+            if live_basis is not None
+            else "Shifts GC=F prices to match Spot Gold.",
+        )
+        if not auto_spot_sync:
+            manual_offset = st.number_input(
+                "OANDA Spot Offset ($)",
+                value=0.00,
+                step=0.50,
+                format="%.2f",
+                help="Example: enter -24.80 if GC=F is $24.80 above your OANDA TradingView price.",
+            )
+
+    active_offset = (live_basis if live_basis is not None else 0.0) if (gold_source == "GC=F" and auto_spot_sync) else manual_offset
+
     if st.button("🔄 Refresh All Live Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -640,8 +714,8 @@ with st.sidebar:
     st.divider()
     st.subheader("📅 NFP Forecast Simulator")
     st.caption("Rule: NFP Weak → Gold Rise | NFP Strong → Gold Fall")
-    nfp_forecast_k = st.number_input("NFP Forecast (K jobs)", value=180.0, step=5.0)
-    nfp_actual_k = st.number_input("NFP Actual / Expected (K jobs)", value=180.0, step=5.0)
+    nfp_forecast_k = st.number_input("NFP Forecast (K jobs)", value=float(cal_forecast_k), step=5.0)
+    nfp_actual_k = st.number_input("NFP Actual / Expected (K jobs)", value=float(cal_actual_k), step=5.0)
     use_nfp_override = st.checkbox("Apply NFP Forecast Bias to Signal", value=True)
 
     nfp_diff_sim = nfp_actual_k - nfp_forecast_k
@@ -662,14 +736,13 @@ myt_now = get_myt_now()
 session_name = get_trading_session(myt_now)
 
 with st.spinner("Loading live XAUUSD, Macro Assets (DXY, S&P, US10Y, WTI), & US Economic Data..."):
-    tf_raw = fetch_xauusd_timeframes(gold_source)
+    tf_raw = fetch_xauusd_timeframes(gold_source, price_offset=active_offset)
     if tf_raw["15m"].empty and gold_source == "GC=F":
-        tf_raw = fetch_xauusd_timeframes("XAUUSD=X")
+        tf_raw = fetch_xauusd_timeframes("XAUUSD=X", price_offset=0.0)
 
     tf_analysis = {tf: analyze_timeframe(df, tf) for tf, df in tf_raw.items()}
     macro_assets = fetch_macro_assets()
     fred_data = fetch_us_macro_fred()
-    econ_cal = fetch_economic_calendar()
     overall = compute_overall_prediction(tf_analysis, macro_assets, nfp_sim_bias)
 
 
@@ -677,7 +750,10 @@ with st.spinner("Loading live XAUUSD, Macro Assets (DXY, S&P, US10Y, WTI), & US 
 # HEADER & OVERALL XAUUSD PREDICTION BANNER
 # ==============================================================================
 st.title("🥇 XAUUSD Intraday Macro & Technical Desk")
-st.caption(f"🕒 **{myt_now.strftime('%Y-%m-%d %H:%M MYT (GMT+8)')}**  |  Session: **{session_name}**  |  Feed: `{gold_source}`")
+offset_note = f" | Spot Offset: `{active_offset:+.2f}`" if active_offset != 0.0 else ""
+st.caption(
+    f"🕒 **{myt_now.strftime('%Y-%m-%d %H:%M MYT (GMT+8)')}**  |  Session: **{session_name}**  |  Feed: `{gold_source}`{offset_note}"
+)
 
 sig = overall["signal"]
 banner_cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
@@ -773,7 +849,7 @@ with left_col:
         )
 
 with right_col:
-    st.markdown("#### 🗓️ Live US Economic Calendar (This Week & Last Week)")
+    st.markdown("#### 🗓️ Live US Economic Calendar (This Week)")
     if not econ_cal.empty:
         st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=310)
     else:
@@ -786,7 +862,6 @@ with right_col:
 st.divider()
 st.subheader("📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)")
 
-# Quick summary table across all 4 timeframes
 tf_rows = []
 for tf in ["4h", "1h", "30m", "15m"]:
     r = tf_analysis[tf]
