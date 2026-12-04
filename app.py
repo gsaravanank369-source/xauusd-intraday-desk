@@ -428,7 +428,7 @@ with st.sidebar:
     st.title("⚡ Desk Controls")
     st.caption("100% Open-Source • Zero API Keys")
     gold_source = st.selectbox("Gold Feed (Yahoo Finance)", ["GC=F", "XAUUSD=X"], index=0,
-                               help="GC=F has reliable intraday volume; XAUUSD=X is a Spot FX proxy.")
+                               help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
     if gold_source == "GC=F":
         auto_sync = st.checkbox("Auto-Sync GC=F to Spot (XAUUSD=X)", value=False,
@@ -461,9 +461,17 @@ with st.sidebar:
 now = dt.datetime.now(MYT)
 try:
     with st.spinner("Syncing XAUUSD, macro assets & US economic data..."):
+        feed_used = gold_source
         tf_raw = fetch_xauusd_timeframes(gold_source, active_offset)
-        if tf_raw["15m"].empty and gold_source == "GC=F":
-            tf_raw = fetch_xauusd_timeframes("XAUUSD=X", 0.0)
+        if tf_raw["15m"].empty:
+            alt = "XAUUSD=X" if gold_source == "GC=F" else "GC=F"
+            alt_raw = fetch_xauusd_timeframes(alt, 0.0)
+            if not alt_raw["15m"].empty:
+                tf_raw, feed_used = alt_raw, alt
+                st.warning(f"{gold_source} returned no data from Yahoo Finance, so the app switched to {alt}. "
+                           "XAUUSD=X often has no intraday data; GC=F is the more reliable feed.")
+            else:
+                st.warning("Yahoo Finance returned no gold data for either feed. Click Refresh in a minute; the feed may be rate-limiting.")
         tfa = {k: analyze_timeframe(v, k) for k, v in tf_raw.items()}
         macro = fetch_macro_assets()
         fred = fetch_us_macro_fred()
@@ -478,7 +486,7 @@ st.markdown(
     f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
     f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • 12-Hour Malaysia Time (MYT)</div></div>'
     f'<div><span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M %p MYT")}</span><span class="hud-pill">⚡ {get_trading_session(now)}</span>'
-    f'<span class="hud-pill">📡 {gold_source}</span>{offset_pill}</div></div>',
+    f'<span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
     unsafe_allow_html=True,
 )
 
