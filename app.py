@@ -25,6 +25,7 @@ def rgba(hex_color: str, a: float) -> str:
     h = hex_color.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
 
+
 try:
     TD_KEY = str(st.secrets.get("TWELVEDATA_KEY", "")).strip()
 except Exception:
@@ -283,7 +284,7 @@ def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
     return f, (a if a is not None else f)
 
 
-# ============================== ANALYSIS ==============================
+# ============================== ANALYSIS (NON-REPAINTING) ==============================
 def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
     delta = s.diff()
     gain = delta.clip(lower=0).rolling(n).mean()
@@ -291,21 +292,54 @@ def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
     return 100 - 100 / (1 + gain / loss.replace(0, np.nan))
 
 
-def analyze_timeframe(df: pd.DataFrame, tf: str) -> dict:
-    if df.empty or len(df) < 30:
-        return dict(tf=tf, bias="WAIT", score=0, close=None, ema20=None, ema50=None, rsi=None, swing_high=None, swing_low=None,
+def find_confirmed_swings(df: pd.DataFrame, order: int = 5) -> tuple[float, float, pd.Timestamp, pd.Timestamp]:
+    """Finds the most recent confirmed swing high and swing low (non-repainting)."""
+    highs = df["High"].values
+    lows = df["Low"].values
+    idx = df.index
+
+    swing_high, sh_idx = float(df["High"].iloc[-1]), idx[-1]
+    swing_low, sl_idx = float(df["Low"].iloc[-1]), idx[-1]
+
+    # Scan backwards from (len - 1 - order) so every pivot has `order` confirmed candles to its right
+    for i in range(len(df) - 1 - order, order - 1, -1):
+        if highs[i] == max(highs[i - order : i + order + 1]):
+            swing_high, sh_idx = float(highs[i]), idx[i]
+            break
+
+    for i in range(len(df) - 1 - order, order - 1, -1):
+        if lows[i] == min(lows[i - order : i + order + 1]):
+            swing_low, sl_idx = float(lows[i]), idx[i]
+            break
+
+    return swing_high, swing_low, sh_idx, sl_idx
+
+
+def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
+    if df.empty or len(df) < 35:
+        return dict(tf=tf, bias="WAIT", score=0, close=None, ema20=None, ema50=None, rsi=None,
+                    swing_high=None, swing_low=None, sh_idx=None, sl_idx=None,
                     buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
-    w = df.copy()
+
+    # Use only CLOSED candles to prevent mid-bar repainting
+    w = df.iloc[:-1].copy()
     w["EMA20"] = w["Close"].ewm(span=20, adjust=False).mean()
     w["EMA50"] = w["Close"].ewm(span=50, adjust=False).mean()
     w["RSI"] = compute_rsi(w["Close"])
-    close, e20, e50 = float(w["Close"].iloc[-1]), float(w["EMA20"].iloc[-1]), float(w["EMA50"].iloc[-1])
+
+    close = float(w["Close"].iloc[-1])
+    e20 = float(w["EMA20"].iloc[-1])
+    e50 = float(w["EMA50"].iloc[-1])
     rsi = float(w["RSI"].iloc[-1]) if pd.notna(w["RSI"].iloc[-1]) else 50.0
+
+    # Confirmed non-repainting swing pivots
+    sh, sl, sh_idx, sl_idx = find_confirmed_swings(w, order=pivot_order)
+
     rec = w.tail(20)
-    sh, sl = float(rec["High"].max()), float(rec["Low"].min())
     h1, h0 = w["High"].iloc[-10:].max(), w["High"].iloc[-20:-10].max()
     l1, l0 = w["Low"].iloc[-10:].min(), w["Low"].iloc[-20:-10].min()
     structure = "HH / HL (Bullish BOS)" if h1 > h0 and l1 > l0 else ("LH / LL (Bearish BOS)" if h1 < h0 and l1 < l0 else "Range / Consolidation")
+
     rng = (rec["High"] - rec["Low"]).replace(0, np.nan)
     ratio = ((rec["Close"] - rec["Low"]) / rng).fillna(0.5).clip(0, 1)
     vols = rec["Volume"].replace(0, 1)
@@ -316,8 +350,16 @@ def analyze_timeframe(df: pd.DataFrame, tf: str) -> dict:
     score += 20 if 55 <= rsi < 75 else (-20 if 25 < rsi <= 45 else 0)
     score += 15 if bv >= 55 else (-15 if bv <= 45 else 0)
     bias = "STRONG BULLISH" if score >= 50 else ("STRONG BEARISH" if score <= -50 else "WAIT")
-    return dict(tf=tf, bias=bias, score=score, close=close, ema20=e20, ema50=e50, rsi=rsi, swing_high=sh, swing_low=sl,
-                buy_vol_pct=bv, structure=structure, df=w)
+
+    # Keep full df (including live candle) for chart rendering, while metrics remain locked on closed bars
+    full = df.copy()
+    full["EMA20"] = full["Close"].ewm(span=20, adjust=False).mean()
+    full["EMA50"] = full["Close"].ewm(span=50, adjust=False).mean()
+    full["RSI"] = compute_rsi(full["Close"])
+
+    return dict(tf=tf, bias=bias, score=score, close=close, ema20=e20, ema50=e50, rsi=rsi,
+                swing_high=sh, swing_low=sl, sh_idx=sh_idx, sl_idx=sl_idx,
+                buy_vol_pct=bv, structure=structure, df=full)
 
 
 def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
@@ -357,42 +399,55 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     df, tf = res.get("df"), res["tf"].upper()
     if df is None or df.empty:
         return base_layout(go.Figure(), 300, title=f"XAUUSD {tf} - no data")
+
     d = df.copy()
     ma, sd = d["Close"].rolling(20).mean(), d["Close"].rolling(20).std()
     d["BBU"], d["BBL"] = ma + 2 * sd, ma - 2 * sd
     tr = pd.concat([d["High"] - d["Low"], (d["High"] - d["Close"].shift()).abs(), (d["Low"] - d["Close"].shift()).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1])
     z = max(atr * 0.35 if pd.notna(atr) else 0, 0.01)
+
     p = d.tail(90)
     x = p.index
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.66, 0.14, 0.20])
+
     fig.add_trace(go.Scatter(x=x, y=p["BBU"], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["BBL"], line=dict(width=0), fill="tonexty", fillcolor="rgba(168,85,247,0.07)", name="Bollinger", hoverinfo="skip"), row=1, col=1)
     fig.add_trace(go.Candlestick(x=x, open=p["Open"], high=p["High"], low=p["Low"], close=p["Close"], name="XAUUSD",
                                  increasing=dict(line=dict(color=G, width=1), fillcolor="rgba(34,197,94,0.85)"),
                                  decreasing=dict(line=dict(color=R, width=1), fillcolor="rgba(239,68,68,0.85)")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=p["EMA20"], name="EMA 20", line=dict(color="#facc15", width=1.4)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=x, y=p["EMA50"], name="EMA 50", line=dict(color=C, width=1.4)), row=1, col=1)
-    fig.add_hrect(y0=res["swing_high"] - z, y1=res["swing_high"] + z, fillcolor="rgba(239,68,68,0.12)", line_width=0, row=1, col=1,
-                  annotation_text="SUPPLY", annotation_position="top left", annotation_font=dict(size=9, color="#f87171"))
-    fig.add_hrect(y0=res["swing_low"] - z, y1=res["swing_low"] + z, fillcolor="rgba(34,197,94,0.12)", line_width=0, row=1, col=1,
-                  annotation_text="DEMAND", annotation_position="bottom left", annotation_font=dict(size=9, color="#4ade80"))
-    hi_i, lo_i = p["High"].idxmax(), p["Low"].idxmin()
-    hi, lo = float(p["High"].max()), float(p["Low"].min())
+    fig.add_trace(go.Scatter(x=x, y=p["EMA20"], name="EMA 20", line=dict(color="#facc15", width=1.6)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=p["EMA50"], name="EMA 50", line=dict(color=C, width=1.6)), row=1, col=1)
+
+    # Locked Supply & Demand Zones anchored to confirmed pivots
+    sh, sl = res["swing_high"], res["swing_low"]
+    sh_idx, sl_idx = res["sh_idx"], res["sl_idx"]
+
+    fig.add_hrect(y0=sh - z, y1=sh + z, fillcolor="rgba(239,68,68,0.16)", line=dict(color="rgba(239,68,68,0.45)", width=1), row=1, col=1,
+                  annotation_text=f"SUPPLY ({sh:,.2f})", annotation_position="top left", annotation_font=dict(size=11, color="#f87171"))
+    fig.add_hrect(y0=sl - z, y1=sl + z, fillcolor="rgba(34,197,94,0.16)", line=dict(color="rgba(34,197,94,0.45)", width=1), row=1, col=1,
+                  annotation_text=f"DEMAND ({sl:,.2f})", annotation_position="bottom left", annotation_font=dict(size=11, color="#4ade80"))
+
+    # Unified Pullback Levels anchored directly to the confirmed Supply/Demand leg
+    is_bullish_leg = sl_idx < sh_idx
     for rr in (0.382, 0.5, 0.618):
-        lvl = hi - rr * (hi - lo) if lo_i < hi_i else lo + rr * (hi - lo)
-        fig.add_hline(y=lvl, line=dict(color="rgba(250,204,21,.55)", width=1, dash="dot"), row=1, col=1,
-                      annotation_text=f"Pullback {rr * 100:.1f}%", annotation_position="top right", annotation_font=dict(size=9, color="#facc15"))
+        lvl = sh - rr * (sh - sl) if is_bullish_leg else sl + rr * (sh - sl)
+        fig.add_hline(y=lvl, line=dict(color="rgba(250,204,21,0.75)", width=1.5, dash="dash"), row=1, col=1,
+                      annotation_text=f"Pullback {rr * 100:.1f}% ({lvl:,.2f})", annotation_position="top right",
+                      annotation_font=dict(size=11, color="#facc15"))
+
     last, first = float(p["Close"].iloc[-1]), float(p["Open"].iloc[0])
     tag = G if last >= first else R
     fig.add_hline(y=last, line=dict(color=tag, width=1, dash="dash"), row=1, col=1)
     fig.add_annotation(xref="paper", yref="y", x=1.0, y=last, text=f"<b>{last:,.2f}</b>", showarrow=False, xanchor="left",
                        bgcolor=tag, font=dict(color="#04110a", size=11), borderpad=3)
+
     fig.add_trace(go.Bar(x=x, y=p["Volume"], marker_color=[G if c >= o else R for o, c in zip(p["Open"], p["Close"])], opacity=0.6, name="Volume"), row=2, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["RSI"], name="RSI 14", line=dict(color="#a78bfa", width=1.6), fill="tozeroy", fillcolor="rgba(167,139,250,0.07)"), row=3, col=1)
     fig.add_hrect(y0=70, y1=100, fillcolor="rgba(239,68,68,0.07)", line_width=0, row=3, col=1)
     fig.add_hrect(y0=0, y1=30, fillcolor="rgba(34,197,94,0.07)", line_width=0, row=3, col=1)
-    base_layout(fig, height, title=f"XAUUSD {tf}  |  {res['bias']}  |  RSI {res['rsi']:.1f}  |  {res['structure']}", margin=dict(l=10, r=64, t=52, b=10))
+
+    base_layout(fig, height, title=f"XAUUSD {tf} (Non-Repainting)  |  {res['bias']}  |  RSI {res['rsi']:.1f}  |  {res['structure']}", margin=dict(l=10, r=64, t=52, b=10))
     fig.update_layout(xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.03, x=1, xanchor="right", font=dict(size=10)))
     fig.update_xaxes(gridcolor=GRID, tickformat="%I:%M %p<br>%b %d", showspikes=True, spikecolor="#475569", spikethickness=1,
                      spikemode="across", rangebreaks=[dict(bounds=["sat", "mon"])])
@@ -466,7 +521,7 @@ live_basis = fetch_live_spot_basis()
 
 with st.sidebar:
     st.title("⚡ Desk Controls")
-    st.caption("100% Open-Source • Zero API Keys")
+    st.caption("100% Open-Source • Non-Repainting Pivots")
     gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
@@ -477,6 +532,8 @@ with st.sidebar:
             manual_offset = st.number_input("OANDA Spot Offset ($)", value=0.00, step=0.50, format="%.2f",
                                             help="Enter -24.80 if GC=F is $24.80 above your OANDA price.")
     active_offset = (live_basis or 0.0) if (gold_source == "GC=F" and auto_sync) else manual_offset
+    pivot_order = st.slider("Pivot Confirmation Bars (Left/Right)", min_value=3, max_value=12, value=5,
+                            help="Higher values lock onto major structural swings; lower values react faster to intraday pivots.")
     if st.button("🔄 Refresh All Live Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -513,7 +570,7 @@ try:
                            "XAUUSD=X often has no intraday data; GC=F is the more reliable feed.")
             else:
                 st.warning("Yahoo Finance returned no gold data for either feed. Click Refresh in a minute; the feed may be rate-limiting.")
-        tfa = {k: analyze_timeframe(v, k) for k, v in tf_raw.items()}
+        tfa = {k: analyze_timeframe(v, k, pivot_order=pivot_order) for k, v in tf_raw.items()}
         macro = fetch_macro_assets()
         fred = fetch_us_macro_fred()
         overall = compute_overall_prediction(tfa, macro, nfp_bias)
@@ -525,7 +582,7 @@ except Exception as e:
 offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
 st.markdown(
     f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
-    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • 12-Hour Malaysia Time (MYT)</div></div>'
+    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Non-Repainting Structure • 12-Hour MYT</div></div>'
     f'<div><span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M %p MYT")}</span><span class="hud-pill">⚡ {get_trading_session(now)}</span>'
     f'<span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
     unsafe_allow_html=True,
@@ -534,11 +591,11 @@ st.markdown(
 sig = overall["signal"]
 cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
 barc = G if "BULLISH" in sig else (R if "BEARISH" in sig else A)
-gold_price = tfa["15m"]["close"]
+gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
 gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 st.markdown(
     f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE</div>'
+    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (CONFIRMED BARS)</div>'
     f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
     f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div></div>'
     f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
@@ -547,7 +604,6 @@ st.markdown(
     f'<div class="conf-bar-bg"><div style="width:{overall["confidence"]}%;height:100%;background:{barc};border-radius:999px;"></div></div></div></div></div>',
     unsafe_allow_html=True,
 )
-
 
 st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
 tf_pick = st.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
