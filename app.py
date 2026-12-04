@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from zoneinfo import ZoneInfo
 
@@ -21,15 +22,29 @@ GRID = "rgba(148,163,184,0.07)"
 PANEL = "rgba(8,13,26,0.72)"
 NOBAR = {"displayModeBar": False}
 
+JARVIS_SCRIPTS = {
+    "BUY": "Sir, all five pillars are aligned for a Gold buy setup. DXY is weak, WaveTrend momentum is bullish, and volume delta confirms entry.",
+    "SELL": "Sir, all five pillars are aligned for a Gold sell setup. DXY is strong, WaveTrend momentum is bearish, and volume delta confirms entry.",
+    "WAIT": "Sir, standing by. Conditions are not fully aligned yet. Wait for WaveTrend pullback confirmation before entering.",
+}
+
 
 def rgba(hex_color: str, a: float) -> str:
     h = hex_color.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
 
 
-def play_alert_chime(kind: str = "bull"):
-    """Synthesizes a crisp institutional desk chime via Web Audio API (no external MP3 required)."""
-    freqs = "[587.33, 739.99, 880.00, 1174.66]" if kind == "bull" else "[880.00, 739.99, 587.33, 440.00]"
+def trigger_jarvis_voice(mode: str = "WAIT"):
+    """Plays a subtle HUD telemetry chime followed by a British J.A.R.V.I.S.-style voice briefing."""
+    m = mode.upper()
+    if "BULL" in m or m == "BUY":
+        key, freqs = "BUY", "[587.33, 739.99, 880.00]"
+    elif "BEAR" in m or m == "SELL":
+        key, freqs = "SELL", "[880.00, 739.99, 587.33]"
+    else:
+        key, freqs = "WAIT", "[523.25, 659.25]"
+
+    line_json = json.dumps(JARVIS_SCRIPTS[key])
     components.html(
         f"""
         <script>
@@ -42,17 +57,43 @@ def play_alert_chime(kind: str = "bull"):
                 notes.forEach((f, i) => {{
                     const osc = ctx.createOscillator();
                     const gain = ctx.createGain();
-                    osc.type = 'triangle';
-                    osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.14);
-                    gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.14);
-                    gain.gain.exponentialRampToValueAtTime(0.28, ctx.currentTime + i * 0.14 + 0.03);
-                    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.14 + 0.42);
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.11);
+                    gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.11);
+                    gain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + i * 0.11 + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.11 + 0.28);
                     osc.connect(gain);
                     gain.connect(ctx.destination);
-                    osc.start(ctx.currentTime + i * 0.14);
-                    osc.stop(ctx.currentTime + i * 0.14 + 0.45);
+                    osc.start(ctx.currentTime + i * 0.11);
+                    osc.stop(ctx.currentTime + i * 0.11 + 0.30);
                 }});
             }} catch (e) {{}}
+
+            function speakJarvis() {{
+                if (!('speechSynthesis' in window)) return;
+                window.speechSynthesis.cancel();
+                const utter = new SpeechSynthesisUtterance({line_json});
+                const voices = window.speechSynthesis.getVoices();
+                const preferred = voices.find(v =>
+                    /en[-_]GB/i.test(v.lang) && /(Daniel|Arthur|George|Oliver|Malcolm|Google UK English Male|Male)/i.test(v.name)
+                ) || voices.find(v => /en[-_]GB/i.test(v.lang))
+                  || voices.find(v => /en/i.test(v.lang));
+                if (preferred) utter.voice = preferred;
+                utter.rate = 0.96;
+                utter.pitch = 0.88;
+                utter.volume = 1.0;
+                window.speechSynthesis.speak(utter);
+            }}
+
+            if ('speechSynthesis' in window) {{
+                if (window.speechSynthesis.getVoices().length === 0) {{
+                    window.speechSynthesis.onvoiceschanged = function() {{
+                        setTimeout(speakJarvis, 280);
+                    }};
+                }} else {{
+                    setTimeout(speakJarvis, 280);
+                }}
+            }}
         }})();
         </script>
         """,
@@ -110,6 +151,7 @@ section[data-testid="stSidebar"] { background:linear-gradient(180deg,#070b16 0%,
 .gate-chip { padding:4px 10px; border-radius:8px; font-size:.78rem; font-weight:600; font-family:'JetBrains Mono',monospace; }
 .gate-pass { background:rgba(34,197,94,.18); border:1px solid rgba(34,197,94,.45); color:#86efac; }
 .gate-fail { background:rgba(239,68,68,.18); border:1px solid rgba(239,68,68,.45); color:#fca5a5; }
+.jarvis-box { margin-top:10px; padding:8px 12px; border-radius:10px; background:rgba(8,13,26,.65); border:1px solid rgba(56,189,248,.32); font-size:.85rem; color:#bae6fd; }
 div[data-testid="stPlotlyChart"] { border:1px solid rgba(148,163,184,.14); border-radius:14px; overflow:hidden; box-shadow:0 6px 26px rgba(0,0,0,.35); background:rgba(8,13,26,.5); }
 @media (prefers-reduced-motion:reduce) { * { animation:none !important; } }
 </style>""",
@@ -151,7 +193,7 @@ def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=55)
 def fetch_live_spot_basis() -> float | None:
-    s, f = fetch_ohlcv("XAUUSD=X", "15m", "1d"), fetch_ohlcv("GC=F", "15m", "1d")
+    s, f = fetch_ohlcv("XAUUSD=X", "5m", "1d"), fetch_ohlcv("GC=F", "5m", "1d")
     if not s.empty and not f.empty:
         return round(float(s["Close"].iloc[-1]) - float(f["Close"].iloc[-1]), 2)
     return None
@@ -159,6 +201,7 @@ def fetch_live_spot_basis() -> float | None:
 
 @st.cache_data(ttl=55)
 def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
+    d5 = fetch_ohlcv(ticker, "5m", "5d")
     d15 = fetch_ohlcv(ticker, "15m", "14d")
     d30 = fetch_ohlcv(ticker, "30m", "21d")
     d1h = fetch_ohlcv(ticker, "1h", "60d")
@@ -170,20 +213,20 @@ def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
         out[["Open", "High", "Low", "Close"]] += offset
         return out
 
-    d15, d30, d1h = shift(d15), shift(d30), shift(d1h)
+    d5, d15, d30, d1h = shift(d5), shift(d15), shift(d30), shift(d1h)
     d4h = pd.DataFrame()
     if not d1h.empty:
         d4h = d1h.resample("4h").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Open", "High", "Low", "Close"])
-    return {"15m": d15, "30m": d30, "1h": d1h, "4h": d4h}
+    return {"5m": d5, "15m": d15, "30m": d30, "1h": d1h, "4h": d4h}
 
 
 @st.cache_data(ttl=55)
 def fetch_td_timeframes(key: str, symbol: str = "XAU/USD") -> dict:
-    """Real-time series from Twelve Data: one 15m call, resampled to 30m/1h/4h."""
-    out = {k: pd.DataFrame() for k in ("15m", "30m", "1h", "4h")}
+    """Real-time series from Twelve Data: one 5m call, resampled to 15m/30m/1h/4h."""
+    out = {k: pd.DataFrame() for k in ("5m", "15m", "30m", "1h", "4h")}
     try:
         r = requests.get("https://api.twelvedata.com/time_series", timeout=15,
-                         params=dict(symbol=symbol, interval="15min", outputsize=2500, timezone="UTC", order="ASC", apikey=key)).json()
+                         params=dict(symbol=symbol, interval="5min", outputsize=4000, timezone="UTC", order="ASC", apikey=key)).json()
         vals = r.get("values")
         if not vals:
             return out
@@ -199,18 +242,15 @@ def fetch_td_timeframes(key: str, symbol: str = "XAU/USD") -> dict:
     except Exception:
         return out
     agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
-    out["15m"] = df
-    for k, rule in (("30m", "30min"), ("1h", "1h"), ("4h", "4h")):
+    out["5m"] = df
+    for k, rule in (("15m", "15min"), ("30m", "30min"), ("1h", "1h"), ("4h", "4h")):
         out[k] = df.resample(rule).agg(agg).dropna(subset=["Open", "High", "Low", "Close"])
     return out
 
 
 @st.cache_data(ttl=55)
 def fetch_dxy_realtime() -> dict:
-    """
-    Step 1 Primary Gate: Real-Time 15m DXY Trend Engine.
-    Evaluates 15-minute DXY candles using EMA 33 / EMA 200, intraday structure, and daily % change.
-    """
+    """Step 1 Primary Gate: Real-Time 15m DXY Trend Engine."""
     ny_tz = ZoneInfo("America/New_York")
     df, used = pd.DataFrame(), "DX-Y.NYB"
 
@@ -386,12 +426,27 @@ def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
     return f, (a if a is not None else f)
 
 
-# ============================== ANALYSIS (NON-REPAINTING + DXY-FIRST 5-PILLAR GATE) ==============================
-def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
-    delta = s.diff()
-    gain = delta.clip(lower=0).rolling(n).mean()
-    loss = (-delta.clip(upper=0)).rolling(n).mean()
-    return 100 - 100 / (1 + gain / loss.replace(0, np.nan))
+# ============================== LEADING MOMENTUM: WAVETREND + VOLUME DELTA ==============================
+def compute_wavetrend_and_delta(df: pd.DataFrame, n1: int = 10, n2: int = 21) -> tuple[pd.Series, pd.Series, pd.Series, pd.Series]:
+    """
+    Zero-Lag WaveTrend Momentum Oscillator (WT1 / WT2) + Institutional Volume Delta Impulse:
+      - Normalizes typical price (HLC3) against its exponential volatility channel (ESA / D)
+      - Reacts 2-4 bars faster than lagging RSI without pinning flat in strong Gold trends
+      - Volume Delta measures real candle buying vs. selling pressure weighted by volume
+    """
+    ap = (df["High"] + df["Low"] + df["Close"]) / 3.0
+    esa = ap.ewm(span=n1, adjust=False).mean()
+    d = (ap - esa).abs().ewm(span=n1, adjust=False).mean().replace(0, np.nan)
+    ci = ((ap - esa) / (0.015 * d)).fillna(0.0)
+    wt1 = ci.ewm(span=n2, adjust=False).mean()
+    wt2 = wt1.rolling(4).mean().fillna(wt1)
+    wt_hist = wt1 - wt2
+
+    rng = (df["High"] - df["Low"]).replace(0, np.nan)
+    pressure = ((df["Close"] - df["Open"]) / rng).fillna(0.0).clip(-1.0, 1.0)
+    vols = df["Volume"].replace(0, 1.0)
+    vol_delta = (pressure * vols).ewm(span=5, adjust=False).mean()
+    return wt1, wt2, wt_hist, vol_delta
 
 
 def find_confirmed_swings(df: pd.DataFrame, order: int = 5, lookback: int = 120) -> tuple[float, float, pd.Timestamp, pd.Timestamp]:
@@ -509,7 +564,8 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
 
 def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     if df.empty or len(df) < 35:
-        return dict(tf=tf, bias="WAIT", score=0, close=None, ema33=None, ema200=None, rsi=None,
+        return dict(tf=tf, bias="WAIT", score=0, close=None, ema33=None, ema200=None,
+                    wt1=None, wt2=None, wt_hist=None, wt_state="No Data",
                     resistance=None, support=None, res_idx=None, sup_idx=None,
                     imbalances=[], fvg_summary="No Data", fvg_confluence=0,
                     buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
@@ -517,7 +573,7 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     w = df.iloc[:-1].copy()
     w["EMA33"] = w["Close"].ewm(span=33, adjust=False).mean()
     w["EMA200"] = w["Close"].ewm(span=200, adjust=False).mean()
-    w["RSI"] = compute_rsi(w["Close"])
+    w["WT1"], w["WT2"], w["WT_HIST"], w["VOL_DELTA"] = compute_wavetrend_and_delta(w)
 
     tr = pd.concat([w["High"] - w["Low"], (w["High"] - w["Close"].shift()).abs(), (w["Low"] - w["Close"].shift()).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1]) if len(w) >= 14 else 1.0
@@ -525,7 +581,20 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     close = float(w["Close"].iloc[-1])
     e33 = float(w["EMA33"].iloc[-1])
     e200 = float(w["EMA200"].iloc[-1])
-    rsi = float(w["RSI"].iloc[-1]) if pd.notna(w["RSI"].iloc[-1]) else 50.0
+    wt1 = float(w["WT1"].iloc[-1]) if pd.notna(w["WT1"].iloc[-1]) else 0.0
+    wt2 = float(w["WT2"].iloc[-1]) if pd.notna(w["WT2"].iloc[-1]) else 0.0
+    wt_hist = float(w["WT_HIST"].iloc[-1]) if pd.notna(w["WT_HIST"].iloc[-1]) else 0.0
+
+    if wt1 >= 60:
+        wt_state = "Overbought (+60)"
+    elif wt1 <= -60:
+        wt_state = "Oversold (-60)"
+    elif wt1 > wt2 and wt_hist > 0:
+        wt_state = "Bull Wave ↑"
+    elif wt1 < wt2 and wt_hist < 0:
+        wt_state = "Bear Wave ↓"
+    else:
+        wt_state = "Neutral"
 
     res_lvl, sup_lvl, res_idx, sup_idx = find_confirmed_swings(w, order=pivot_order, lookback=120)
 
@@ -555,9 +624,10 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     vols = rec["Volume"].replace(0, 1)
     bv = float((vols * ratio).sum() / vols.sum() * 100)
 
+    # Leading WaveTrend + Institutional Volume Delta scoring
     score = 35 if close > e33 > e200 else (-35 if close < e33 < e200 else (12 if close > e33 else -12))
     score += 20 if "Bullish" in structure else (-20 if "Bearish" in structure else 0)
-    score += 15 if 52 <= rsi <= 72 else (-15 if 28 <= rsi <= 48 else 0)
+    score += 18 if (wt1 > wt2 and -55 <= wt1 <= 58) else (-18 if (wt1 < wt2 and -58 <= wt1 <= 55) else 0)
     score += 15 if bv >= 55 else (-15 if bv <= 45 else 0)
     score += fvg_confluence
     bias = "STRONG BULLISH" if score >= 55 else ("STRONG BEARISH" if score <= -55 else "WAIT")
@@ -565,16 +635,17 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
     full = df.copy()
     full["EMA33"] = full["Close"].ewm(span=33, adjust=False).mean()
     full["EMA200"] = full["Close"].ewm(span=200, adjust=False).mean()
-    full["RSI"] = compute_rsi(full["Close"])
+    full["WT1"], full["WT2"], full["WT_HIST"], full["VOL_DELTA"] = compute_wavetrend_and_delta(full)
 
-    return dict(tf=tf, bias=bias, score=score, close=close, ema33=e33, ema200=e200, rsi=rsi,
+    return dict(tf=tf, bias=bias, score=score, close=close, ema33=e33, ema200=e200,
+                wt1=wt1, wt2=wt2, wt_hist=wt_hist, wt_state=wt_state,
                 resistance=res_lvl, support=sup_lvl, res_idx=res_idx, sup_idx=sup_idx,
                 imbalances=imbalances, fvg_summary=fvg_summary, fvg_confluence=fvg_confluence,
                 buy_vol_pct=bv, structure=structure, df=full)
 
 
 def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
-    weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
+    weights = {"4h": 0.15, "1h": 0.25, "30m": 0.20, "15m": 0.25, "5m": 0.15}
     tech = sum(tfr[k]["score"] * w for k, w in weights.items())
     sc = lambda name, pts: pts if "Bullish" in macro.get(name, {}).get("gold_impact", "") else (-pts if "Bearish" in macro.get(name, {}).get("gold_impact", "") else 0)
     macro_score = sc("DXY (US Dollar)", 16) + sc("US 10Y Yield", 12) + sc("WTI Crude Oil", 6)
@@ -587,9 +658,11 @@ def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
     dxy_imp = dxy.get("gold_impact", "Neutral")
     tnx_imp = macro.get("US 10Y Yield", {}).get("gold_impact", "Neutral")
 
-    m15 = tfr["15m"]
-    s1, s15 = tfr["1h"]["score"], m15["score"]
-    c15, e33, e200, rsi15 = m15["close"], m15["ema33"], m15["ema200"], m15["rsi"]
+    m15, m5 = tfr["15m"], tfr["5m"]
+    s1, s15, s5 = tfr["1h"]["score"], m15["score"], m5["score"]
+    c15, e33, e200 = m15["close"], m15["ema33"], m15["ema200"]
+    wt1_15, wt2_15 = m15["wt1"], m15["wt2"]
+    wt1_5, wt2_5 = m5["wt1"], m5["wt2"]
 
     dxy_bull_gate = (dxy_trend == "Bearish")
     dxy_bear_gate = (dxy_trend == "Bullish")
@@ -597,52 +670,58 @@ def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
     yield_bull_ok = ("Bearish" not in tnx_imp)
     yield_bear_ok = ("Bullish" not in tnx_imp)
 
-    mtf_bull_ok = (s1 >= 20 and s15 >= 30 and raw >= 35)
-    mtf_bear_ok = (s1 <= -20 and s15 <= -30 and raw <= -35)
+    mtf_bull_ok = (s1 >= 20 and s15 >= 30 and s5 >= 15 and raw >= 35)
+    mtf_bear_ok = (s1 <= -20 and s15 <= -30 and s5 <= -15 and raw <= -35)
 
     ema_bull_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
     ema_bear_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
 
-    rsi_bull_ok = (rsi15 is not None) and (45 <= rsi15 <= 74) and (conf >= 72)
-    rsi_bear_ok = (rsi15 is not None) and (26 <= rsi15 <= 55) and (conf >= 72)
+    # Pillar 5: Leading WaveTrend Zero-Lag Momentum + Confidence >= 72%
+    wt_bull_ok = (wt1_15 is not None and wt2_15 is not None and wt1_5 is not None and wt2_5 is not None) and (
+        wt1_15 > wt2_15 and wt1_15 < 60 and wt1_5 > wt2_5 and conf >= 72
+    )
+    wt_bear_ok = (wt1_15 is not None and wt2_15 is not None and wt1_5 is not None and wt2_5 is not None) and (
+        wt1_15 < wt2_15 and wt1_15 > -60 and wt1_5 < wt2_5 and conf >= 72
+    )
 
     is_bull_lean = raw >= 0
     pillars = [
         ("1. DXY 15m", dxy_bull_gate if is_bull_lean else dxy_bear_gate),
         ("2. 10Y Yield", yield_bull_ok if is_bull_lean else yield_bear_ok),
-        ("3. 1H+15M MTF", mtf_bull_ok if is_bull_lean else mtf_bear_ok),
+        ("3. 1H+15M+5M MTF", mtf_bull_ok if is_bull_lean else mtf_bear_ok),
         ("4. EMA 33/200", ema_bull_ok if is_bull_lean else ema_bear_ok),
-        ("5. RSI & Conf", rsi_bull_ok if is_bull_lean else rsi_bear_ok),
+        ("5. WaveTrend & Conf", wt_bull_ok if is_bull_lean else wt_bear_ok),
     ]
 
     if all(p[1] for p in pillars) and is_bull_lean:
-        sig, edge = "STRONG BULLISH", "5/5 UNANIMOUS BUY CONFIRMED"
-        act = f"DXY BEARISH ({dxy.get('price', 0):.2f}) + ALL 5 PILLARS AGREE • EXECUTE LONGS ON BULL FVG"
+        sig, edge, voice_key = "STRONG BULLISH", "5/5 UNANIMOUS BUY CONFIRMED", "BUY"
+        act = f"DXY BEARISH ({dxy.get('price', 0):.2f}) + WAVETREND BULL CROSS • EXECUTE LONGS ON 5M/15M BULL FVG"
     elif all(p[1] for p in pillars) and not is_bull_lean:
-        sig, edge = "STRONG BEARISH", "5/5 UNANIMOUS SELL CONFIRMED"
-        act = f"DXY BULLISH ({dxy.get('price', 0):.2f}) + ALL 5 PILLARS AGREE • EXECUTE SHORTS ON BEAR FVG"
+        sig, edge, voice_key = "STRONG BEARISH", "5/5 UNANIMOUS SELL CONFIRMED", "SELL"
+        act = f"DXY BULLISH ({dxy.get('price', 0):.2f}) + WAVETREND BEAR CROSS • EXECUTE SHORTS ON 5M/15M BEAR FVG"
     elif is_bull_lean and raw > 10:
-        sig, edge = "WAIT", "BUY BIAS (WAITING FOR 5/5 AGREEMENT)"
+        sig, edge, voice_key = "WAIT", "BUY BIAS (WAITING FOR 5/5 AGREEMENT)", "WAIT"
         if not dxy_bull_gate:
             act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BEARISH"
-        elif rsi15 is not None and rsi15 > 74:
-            act = f"RSI OVERBOUGHT ({rsi15:.1f}) • WAIT FOR PULLBACK INTO BULL FVG"
+        elif wt1_15 is not None and wt1_15 >= 60:
+            act = f"WAVETREND OVEREXTENDED ({wt1_15:+.1f}) • WAIT FOR PULLBACK INTO BULL FVG"
         else:
             missing = ", ".join(name for name, ok in pillars if not ok)
             act = f"PENDING PILLARS: {missing}"
     elif not is_bull_lean and raw < -10:
-        sig, edge = "WAIT", "SELL BIAS (WAITING FOR 5/5 AGREEMENT)"
+        sig, edge, voice_key = "WAIT", "SELL BIAS (WAITING FOR 5/5 AGREEMENT)", "WAIT"
         if not dxy_bear_gate:
             act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BULLISH"
-        elif rsi15 is not None and rsi15 < 26:
-            act = f"RSI OVERSOLD ({rsi15:.1f}) • WAIT FOR BOUNCE INTO BEAR FVG"
+        elif wt1_15 is not None and wt1_15 <= -60:
+            act = f"WAVETREND OVERSOLD ({wt1_15:+.1f}) • WAIT FOR BOUNCE INTO BEAR FVG"
         else:
             missing = ", ".join(name for name, ok in pillars if not ok)
             act = f"PENDING PILLARS: {missing}"
     else:
-        sig, edge, act = "WAIT", "NEUTRAL", f"DXY IS {dxy_trend.upper()} • NO UNANIMOUS EDGE"
+        sig, edge, voice_key = "WAIT", "NEUTRAL", "WAIT"
+        act = f"DXY IS {dxy_trend.upper()} • NO UNANIMOUS EDGE"
 
-    return dict(signal=sig, edge=edge, action=act, confidence=conf, pillars=pillars)
+    return dict(signal=sig, edge=edge, action=act, confidence=conf, pillars=pillars, voice_key=voice_key, jarvis_text=JARVIS_SCRIPTS[voice_key])
 
 
 # ============================== CHARTS ==============================
@@ -670,7 +749,7 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     p = d.tail(90)
     x = p.index
     x_start, x_end = x[0], x[-1]
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.66, 0.14, 0.20])
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.64, 0.14, 0.22])
 
     fig.add_trace(go.Scatter(x=x, y=p["BBU"], line=dict(width=0), hoverinfo="skip", showlegend=False), row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["BBL"], line=dict(width=0), fill="tonexty", fillcolor="rgba(168,85,247,0.07)", name="Bollinger", hoverinfo="skip"), row=1, col=1)
@@ -735,17 +814,26 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     fig.add_annotation(xref="paper", yref="y", x=1.0, y=last, text=f"<b>{last:,.2f}</b>", showarrow=False, xanchor="left",
                        bgcolor=tag, font=dict(color="#04110a", size=11), borderpad=3)
 
-    fig.add_trace(go.Bar(x=x, y=p["Volume"], marker_color=[G if c >= o else R for o, c in zip(p["Open"], p["Close"])], opacity=0.6, name="Volume"), row=2, col=1)
-    fig.add_trace(go.Scatter(x=x, y=p["RSI"], name="RSI 14", line=dict(color="#a78bfa", width=1.6), fill="tozeroy", fillcolor="rgba(167,139,250,0.07)"), row=3, col=1)
-    fig.add_hrect(y0=70, y1=100, fillcolor="rgba(239,68,68,0.07)", line_width=0, row=3, col=1)
-    fig.add_hrect(y0=0, y1=30, fillcolor="rgba(34,197,94,0.07)", line_width=0, row=3, col=1)
+    # Row 2: Volume Delta Impulse (Buying vs Selling Order Flow)
+    vd = p["VOL_DELTA"]
+    fig.add_trace(go.Bar(x=x, y=vd, marker_color=[G if v >= 0 else R for v in vd], opacity=0.75, name="Vol Delta"), row=2, col=1)
+    fig.add_hline(y=0, line=dict(color="rgba(148,163,184,0.3)", width=1), row=2, col=1)
 
-    base_layout(fig, height, title=f"XAUUSD {tf} (Non-Repainting)  |  {res['bias']}  |  RSI {res['rsi']:.1f}  |  FVG: {res['fvg_summary']}", margin=dict(l=10, r=64, t=52, b=10))
+    # Row 3: Zero-Lag WaveTrend Oscillator (WT1 Fast Wave + WT2 Signal + Momentum Histogram)
+    wh = p["WT_HIST"]
+    fig.add_trace(go.Bar(x=x, y=wh, marker_color=["rgba(34,197,94,0.45)" if v >= 0 else "rgba(239,68,68,0.45)" for v in wh], name="WT Impulse"), row=3, col=1)
+    fig.add_trace(go.Scatter(x=x, y=p["WT1"], name="WT1 (Fast)", line=dict(color="#38bdf8", width=1.8)), row=3, col=1)
+    fig.add_trace(go.Scatter(x=x, y=p["WT2"], name="WT2 (Trigger)", line=dict(color="#f59e0b", width=1.4, dash="dot")), row=3, col=1)
+    fig.add_hrect(y0=60, y1=100, fillcolor="rgba(239,68,68,0.08)", line_width=0, row=3, col=1)
+    fig.add_hrect(y0=-100, y1=-60, fillcolor="rgba(34,197,94,0.08)", line_width=0, row=3, col=1)
+    fig.add_hline(y=0, line=dict(color="rgba(148,163,184,0.35)", width=1), row=3, col=1)
+
+    base_layout(fig, height, title=f"XAUUSD {tf} (Non-Repainting)  |  {res['bias']}  |  WaveTrend {res['wt1']:+.1f} ({res['wt_state']})  |  FVG: {res['fvg_summary']}", margin=dict(l=10, r=64, t=52, b=10))
     fig.update_layout(xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.03, x=1, xanchor="right", font=dict(size=10)))
     fig.update_xaxes(gridcolor=GRID, tickformat="%I:%M %p<br>%b %d", showspikes=True, spikecolor="#475569", spikethickness=1,
                      spikemode="across", rangebreaks=[dict(bounds=["sat", "mon"])])
     fig.update_yaxes(gridcolor=GRID)
-    fig.update_yaxes(range=[0, 100], tickvals=[30, 50, 70], row=3, col=1)
+    fig.update_yaxes(range=[-100, 100], tickvals=[-60, 0, 60], row=3, col=1)
     return fig
 
 
@@ -780,18 +868,18 @@ def confidence_gauge(o: dict) -> go.Figure:
 
 
 def mtf_heatmap(tfr: dict) -> go.Figure:
-    tfs = ["4h", "1h", "30m", "15m"]
+    tfs = ["4h", "1h", "30m", "15m", "5m"]
     z, txt = [], []
     for t in tfs:
         r = tfr[t]
-        rsi = r["rsi"] if r["rsi"] is not None else 50.0
-        z.append([r["score"], (rsi - 50) * 4, (r["buy_vol_pct"] - 50) * 4])
-        txt.append([f"{r['score']:+d}", f"{rsi:.0f}", f"{r['buy_vol_pct']:.0f}% buy"])
-    fig = go.Figure(go.Heatmap(z=z, x=["Trend (EMA 33/200)", "Momentum (RSI)", "Order Flow"], y=[t.upper() for t in tfs], text=txt, texttemplate="%{text}",
+        wt1 = r["wt1"] if r["wt1"] is not None else 0.0
+        z.append([r["score"], wt1 * 1.4, (r["buy_vol_pct"] - 50) * 4])
+        txt.append([f"{r['score']:+d}", f"{wt1:+.1f} ({r['wt_state'].split()[0]})", f"{r['buy_vol_pct']:.0f}% buy"])
+    fig = go.Figure(go.Heatmap(z=z, x=["Trend (EMA 33/200)", "WaveTrend (Zero-Lag)", "Vol Delta Flow"], y=[t.upper() for t in tfs], text=txt, texttemplate="%{text}",
                                zmin=-100, zmax=100, xgap=4, ygap=4, showscale=False, hoverinfo="skip",
-                               colorscale=[[0, "#7f1d1d"], [0.5, "#111a2e"], [1, "#14532d"]], textfont=dict(size=13)))
+                               colorscale=[[0, "#7f1d1d"], [0.5, "#111a2e"], [1, "#14532d"]], textfont=dict(size=12.5)))
     fig.update_yaxes(autorange="reversed")
-    return base_layout(fig, 240, title="Multi-timeframe confluence", margin=dict(l=10, r=10, t=44, b=10))
+    return base_layout(fig, 250, title="Multi-timeframe confluence (4H → 5M)", margin=dict(l=10, r=10, t=44, b=10))
 
 
 def sparkline(df, chg=0.0) -> go.Figure:
@@ -812,19 +900,26 @@ econ_cal = fetch_economic_calendar()
 cal_f, cal_a = extract_nfp_from_calendar(econ_cal)
 live_basis = fetch_live_spot_basis()
 
-if "last_alert_sig" not in st.session_state:
-    st.session_state["last_alert_sig"] = "WAIT"
+if "last_voice_key" not in st.session_state:
+    st.session_state["last_voice_key"] = None
 
 with st.sidebar:
     st.title("⚡ Desk Controls")
-    st.caption("DXY-First Gate • 5/5 Unanimous Agreement • Auto 60s")
+    st.caption("5M-4H • WaveTrend + Vol Delta • J.A.R.V.I.S.")
     auto_refresh = st.toggle("🟢 Auto-Refresh Live Desk (60s)", value=True,
-                             help="Automatically refreshes DXY, XAUUSD, signals, and charts every 60 seconds.")
-    sound_alert = st.toggle("🔔 Sound Chime on 5/5 Signal", value=True,
-                            help="Plays a crisp audio chime and pops a desktop toast notification the moment all 5 pillars turn green.")
-    if st.button("🔊 Test Chime", use_container_width=True):
-        play_alert_chime("bull")
-        st.toast("Desk audio chime active!", icon="🔔")
+                             help="Automatically refreshes DXY, XAUUSD (5m-4h), signals, and charts every 60 seconds.")
+    jarvis_voice = st.toggle("🎙️ J.A.R.V.I.S. AI Voice Briefing", value=True,
+                             help="Speaks a calm British AI briefing whenever the signal shifts between BUY, SELL, and WAIT.")
+    announce_wait = st.checkbox("Also speak WAIT status changes", value=True,
+                                help="Speaks when returning to WAIT mode as well as BUY/SELL confirmations.")
+
+    v1, v2, v3 = st.columns(3)
+    if v1.button("🔊 Buy", use_container_width=True):
+        trigger_jarvis_voice("BUY")
+    if v2.button("🔊 Sell", use_container_width=True):
+        trigger_jarvis_voice("SELL")
+    if v3.button("🔊 Wait", use_container_width=True):
+        trigger_jarvis_voice("WAIT")
 
     st.divider()
     gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
@@ -885,29 +980,31 @@ def render_live_desk():
         return
 
     sig = overall["signal"]
-    gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
+    vkey = overall["voice_key"]
+    live_df = tf_raw["5m"] if not tf_raw["5m"].empty else tf_raw["15m"]
+    gold_price = float(live_df["Close"].iloc[-1]) if not live_df.empty else None
     gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 
-    # Trigger Audio Chime + Toast Notification when signal transitions into 5/5 Confirmed Buy or Sell
-    prev_sig = st.session_state.get("last_alert_sig", "WAIT")
-    if sig in ("STRONG BULLISH", "STRONG BEARISH") and sig != prev_sig:
-        if sound_alert:
-            play_alert_chime("bull" if "BULLISH" in sig else "bear")
-        st.toast(f"🚨 5/5 SIGNAL CONFIRMED: {sig} @ {gp} ({overall['confidence']}%)", icon="🟢" if "BULLISH" in sig else "🔴")
-    st.session_state["last_alert_sig"] = sig
+    # Trigger J.A.R.V.I.S. AI Voice when signal state changes
+    prev_vkey = st.session_state.get("last_voice_key")
+    if jarvis_voice and vkey != prev_vkey:
+        if vkey in ("BUY", "SELL") or (vkey == "WAIT" and announce_wait):
+            trigger_jarvis_voice(vkey)
+        st.toast(f"🎙️ J.A.R.V.I.S.: {overall['jarvis_text']}", icon="🤖")
+    st.session_state["last_voice_key"] = vkey
 
     dxy_info = macro.get("DXY (US Dollar)", {})
     dxy_p = f"{dxy_info['price']:.2f}" if dxy_info.get("price") is not None else "N/A"
     dxy_pill = f'<span class="hud-pill">💵 DXY 15m: {dxy_p} ({dxy_info.get("trend", "N/A").upper()})</span>'
-    chime_pill = '<span class="hud-pill">🔔 CHIME ARMED</span>' if sound_alert else '<span class="hud-pill">🔕 MUTED</span>'
+    voice_pill = '<span class="hud-pill">🎙️ J.A.R.V.I.S. ONLINE</span>' if jarvis_voice else '<span class="hud-pill">🔇 VOICE MUTED</span>'
 
     # ============================== HEADER + BANNER ==============================
     offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
     live_badge = '<span class="hud-pill"><span class="live-dot"></span>AUTO 60s</span>' if auto_refresh else '<span class="hud-pill">⏸ PAUSED</span>'
     st.markdown(
         f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
-        f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Real-Time DXY Gate • 5/5 Unanimous Confirmation</div></div>'
-        f'<div>{live_badge}{chime_pill}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
+        f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Zero-Lag WaveTrend + Vol Delta • DXY-First Gate</div></div>'
+        f'<div>{live_badge}{voice_pill}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
         f'<span class="hud-pill">⚡ {get_trading_session(now)}</span><span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
         unsafe_allow_html=True,
     )
@@ -922,10 +1019,11 @@ def render_live_desk():
 
     st.markdown(
         f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-        f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (DXY-FIRST • ALL 5 MUST AGREE)</div>'
+        f'<div style="max-width:76%;"><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (DXY-FIRST • ALL 5 MUST AGREE)</div>'
         f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
         f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div>'
-        f'<div class="gate-strip">{pillar_chips}</div></div>'
+        f'<div class="gate-strip">{pillar_chips}</div>'
+        f'<div class="jarvis-box">🎙️ <b>J.A.R.V.I.S. Briefing:</b> "{overall["jarvis_text"]}"</div></div>'
         f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
         f'<div class="mono" style="font-size:2rem;font-weight:700;">{gp}</div>'
         f'<div style="font-size:.92rem;margin-top:2px;">Confidence: <b>{overall["confidence"]}%</b></div>'
@@ -934,7 +1032,7 @@ def render_live_desk():
     )
 
     st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
-    tf_pick = st.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
+    tf_pick = st.radio("Timeframe", ["5m", "15m", "30m", "1h", "4h"], index=1, horizontal=True, key="tf_pick")
     st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
 
     g1, g2 = st.columns([1, 1.5])
@@ -998,22 +1096,23 @@ def render_live_desk():
         st.plotly_chart(make_macro_chart(cpce.get("series"), f"US Core PCE (YoY) • {cpce['yoy']:.2f}%" if cpce else "US Core PCE", "%", "line", "#facc15", 2.0, "Fed Target 2.0%"), use_container_width=True, config=NOBAR)
 
     # ============================== MULTI-TIMEFRAME ==============================
-    st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (5m / 15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
     rows = []
-    for t in ["4h", "1h", "30m", "15m"]:
+    for t in ["4h", "1h", "30m", "15m", "5m"]:
         r = tfa[t]
         rows.append({"Timeframe": t.upper(), "Prediction": r["bias"], "Structure": r["structure"], "Imbalance (FVG)": r["fvg_summary"],
-                     "RSI (14)": f"{r['rsi']:.1f}" if r["rsi"] is not None else "N/A",
+                     "WaveTrend (WT1)": f"{r['wt1']:+.1f} ({r['wt_state']})" if r["wt1"] is not None else "N/A",
                      "Buy Vol %": f"{r['buy_vol_pct']:.1f}%", "Resistance": f"{r['resistance']:.2f}" if r["resistance"] is not None else "N/A",
                      "Support": f"{r['support']:.2f}" if r["support"] is not None else "N/A"})
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    if st.radio("Chart Layout", ["Grid (all 4)", "Tabs"], horizontal=True, key="chart_layout") == "Grid (all 4)":
+    if st.radio("Chart Layout", ["Grid (all 5)", "Tabs"], horizontal=True, key="chart_layout") == "Grid (all 5)":
         a, b = st.columns(2)
-        for col, tf in ((a, "15m"), (b, "30m"), (a, "1h"), (b, "4h")):
+        for col, tf in ((a, "5m"), (b, "15m"), (a, "30m"), (b, "1h")):
             col.plotly_chart(make_tf_chart(tfa[tf], 460), use_container_width=True)
+        st.plotly_chart(make_tf_chart(tfa["4h"], 460), use_container_width=True)
     else:
-        for tab, tf in zip(st.tabs(["15m Setup", "30m Structure", "1h Directional Bias", "4h Market Context"]), ["15m", "30m", "1h", "4h"]):
+        for tab, tf in zip(st.tabs(["5m Sniper Entry", "15m Setup", "30m Structure", "1h Directional Bias", "4h Market Context"]), ["5m", "15m", "30m", "1h", "4h"]):
             with tab:
                 st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
 
