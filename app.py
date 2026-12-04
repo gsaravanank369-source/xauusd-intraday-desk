@@ -251,7 +251,7 @@ def fetch_fred_csv(series_id: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=1800)
 def fetch_us_macro_fred() -> dict:
-    """Pull latest US NFP, Unemployment Rate, Real GDP Growth, Headline PCE, and Core PCE from FRED."""
+    """Pull latest US NFP, Unemployment Rate, Real GDP Growth, Headline PCE, and Core PCE + history from FRED."""
     payems = fetch_fred_csv("PAYEMS")
     unrate = fetch_fred_csv("UNRATE")
     gdp = fetch_fred_csv("A191RL1Q225SBEA")
@@ -261,14 +261,17 @@ def fetch_us_macro_fred() -> dict:
     out = {}
 
     if len(payems) >= 2:
-        nfp_diff = float(payems["value"].iloc[-1] - payems["value"].iloc[-2])
-        nfp_prev_diff = float(payems["value"].iloc[-2] - payems["value"].iloc[-3]) if len(payems) >= 3 else None
+        payems_hist = payems.copy()
+        payems_hist["change"] = payems_hist["value"].diff()
+        payems_hist = payems_hist.dropna().tail(18).reset_index(drop=True)
+        nfp_diff = float(payems_hist["change"].iloc[-1])
+        nfp_prev_diff = float(payems_hist["change"].iloc[-2]) if len(payems_hist) >= 2 else None
         out["NFP"] = {
             "latest": nfp_diff,
             "previous": nfp_prev_diff,
             "date": payems["date"].iloc[-1].strftime("%Y-%m-%d"),
             "unit": "K jobs",
-            "series": payems.tail(12),
+            "series": payems_hist[["date", "change"]].rename(columns={"change": "value"}),
         }
 
     if not unrate.empty:
@@ -277,6 +280,7 @@ def fetch_us_macro_fred() -> dict:
             "previous": float(unrate["value"].iloc[-2]) if len(unrate) >= 2 else None,
             "date": unrate["date"].iloc[-1].strftime("%Y-%m-%d"),
             "unit": "%",
+            "series": unrate.tail(18).reset_index(drop=True),
         }
 
     if not gdp.empty:
@@ -285,6 +289,7 @@ def fetch_us_macro_fred() -> dict:
             "previous": float(gdp["value"].iloc[-2]) if len(gdp) >= 2 else None,
             "date": gdp["date"].iloc[-1].strftime("%Y-%m-%d"),
             "unit": "% QoQ Ann.",
+            "series": gdp.tail(12).reset_index(drop=True),
         }
 
     if len(pce) >= 13:
@@ -297,12 +302,16 @@ def fetch_us_macro_fred() -> dict:
         }
 
     if len(core_pce) >= 13:
-        cpce_yoy = ((float(core_pce["value"].iloc[-1]) / float(core_pce["value"].iloc[-13])) - 1.0) * 100
+        cpce_hist = core_pce.copy()
+        cpce_hist["yoy"] = cpce_hist["value"].pct_change(12) * 100.0
+        cpce_hist = cpce_hist.dropna().tail(18).reset_index(drop=True)
+        cpce_yoy = float(cpce_hist["yoy"].iloc[-1])
         cpce_mom = ((float(core_pce["value"].iloc[-1]) / float(core_pce["value"].iloc[-2])) - 1.0) * 100
         out["CORE_PCE"] = {
             "yoy": cpce_yoy,
             "mom": cpce_mom,
             "date": core_pce["date"].iloc[-1].strftime("%Y-%m-%d"),
+            "series": cpce_hist[["date", "yoy"]].rename(columns={"yoy": "value"}),
         }
 
     return out
@@ -665,6 +674,68 @@ def make_tf_chart(tf_res: dict, height: int = 410) -> go.Figure:
     return fig
 
 
+def make_macro_chart(
+    series_df: pd.DataFrame,
+    title: str,
+    y_label: str,
+    chart_type: str = "bar",
+    line_color: str = "#38bdf8",
+    target_line: float | None = None,
+    target_label: str = "",
+    height: int = 290,
+) -> go.Figure:
+    """Create a clean dark-mode Plotly trend chart for US Macro indicators (NFP, GDP, Unemployment, Core PCE)."""
+    fig = go.Figure()
+    if series_df is None or series_df.empty:
+        fig.update_layout(title=f"{title} — No data", template="plotly_dark", height=height)
+        return fig
+
+    if chart_type == "bar":
+        colors = ["#22c55e" if v >= 0 else "#ef4444" for v in series_df["value"]]
+        fig.add_trace(
+            go.Bar(
+                x=series_df["date"],
+                y=series_df["value"],
+                marker_color=colors,
+                name=y_label,
+                text=[f"{v:+.1f}" for v in series_df["value"]],
+                textposition="outside",
+            )
+        )
+    else:
+        fig.add_trace(
+            go.Scatter(
+                x=series_df["date"],
+                y=series_df["value"],
+                mode="lines+markers",
+                name=y_label,
+                line=dict(color=line_color, width=2.4),
+                marker=dict(size=6),
+                fill="tozeroy",
+                fillcolor="rgba(56, 189, 248, 0.12)" if line_color == "#38bdf8" else "rgba(250, 204, 21, 0.12)",
+            )
+        )
+
+    if target_line is not None:
+        fig.add_hline(
+            y=target_line,
+            line_dash="dot",
+            line_color="#f59e0b",
+            annotation_text=target_label,
+            annotation_position="top left",
+        )
+
+    fig.update_layout(
+        title=dict(text=title, x=0.01, y=0.95, font=dict(size=13)),
+        yaxis_title=y_label,
+        template="plotly_dark",
+        height=height,
+        margin=dict(l=10, r=10, t=44, b=10),
+        showlegend=False,
+    )
+    return fig
+
+
 # ==============================================================================
 # PRE-FETCH CALENDAR & BASIS FOR SIDEBAR DEFAULTS
 # ==============================================================================
@@ -854,6 +925,51 @@ with right_col:
         st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=310)
     else:
         st.warning("Public weekly calendar feed temporarily rate-limited. FRED GDP, PCE, and NFP data on the left remain live.")
+
+st.markdown("#### 📈 US Macro Trend Charts (NFP • Real GDP • Unemployment • Core PCE)")
+mc1, mc2 = st.columns(2)
+with mc1:
+    st.plotly_chart(
+        make_macro_chart(
+            nfp.get("series"),
+            title=f"US NFP Monthly Change (PAYEMS) | Latest: {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change",
+            y_label="Jobs (K)",
+            chart_type="bar",
+        ),
+        use_container_width=True,
+    )
+    st.plotly_chart(
+        make_macro_chart(
+            unrate.get("series"),
+            title=f"US Unemployment Rate (%) | Latest: {unrate['latest']:.1f}%" if unrate else "US Unemployment Rate",
+            y_label="Percent (%)",
+            chart_type="line",
+            line_color="#38bdf8",
+        ),
+        use_container_width=True,
+    )
+with mc2:
+    st.plotly_chart(
+        make_macro_chart(
+            gdp.get("series"),
+            title=f"US Real GDP Growth (QoQ Ann. %) | Latest: {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth",
+            y_label="GDP %",
+            chart_type="bar",
+        ),
+        use_container_width=True,
+    )
+    st.plotly_chart(
+        make_macro_chart(
+            cpce.get("series"),
+            title=f"US Core PCE Inflation (YoY %) | Latest: {cpce['yoy']:.2f}%" if cpce else "US Core PCE Inflation",
+            y_label="Core PCE %",
+            chart_type="line",
+            line_color="#facc15",
+            target_line=2.0,
+            target_label="Fed Target 2.0%",
+        ),
+        use_container_width=True,
+    )
 
 
 # ==============================================================================
