@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -439,6 +440,8 @@ with st.sidebar:
     if st.button("🔄 Refresh All Live Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
+    auto_refresh = st.checkbox("⏱️ Auto-refresh", value=True, help="Reloads live data automatically. Feeds cache for 2 minutes, so 2 min is the fastest useful interval.")
+    refresh_min = st.select_slider("Refresh every (min)", options=[2, 5, 10], value=2, disabled=not auto_refresh)
     st.divider()
     st.subheader("📅 NFP Forecast Simulator")
     st.caption("Rule: NFP Weak → Gold Rise | NFP Strong → Gold Fall")
@@ -588,3 +591,8 @@ else:
             st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
 
 st.caption("For educational use only. Not financial advice. Data: Yahoo Finance, FRED, ForexFactory public feed.")
+
+if auto_refresh:
+    st.caption(f"⏱️ Auto-refreshing every {refresh_min} min • last update {now.strftime('%I:%M:%S %p')} MYT")
+    time.sleep(refresh_min * 60)
+    st.rerun()
