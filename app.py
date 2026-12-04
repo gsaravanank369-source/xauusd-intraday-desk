@@ -71,12 +71,10 @@ section[data-testid="stSidebar"] { background:linear-gradient(180deg,#070b16 0%,
 .conf-bar-bg { width:160px; height:7px; background:rgba(255,255,255,.12); border-radius:999px; margin:6px 0 0 auto; overflow:hidden; }
 .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#22c55e; margin-right:6px; animation:pulse 1.8s infinite; }
 @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(34,197,94,.7)} 70%{box-shadow:0 0 0 9px rgba(34,197,94,0)} 100%{box-shadow:0 0 0 0 rgba(34,197,94,0)} }
-.ticker { overflow:hidden; white-space:nowrap; border:1px solid rgba(56,189,248,.2); border-radius:10px; background:rgba(15,23,42,.55); padding:8px 0; margin-bottom:12px; }
-.ticker-track { display:inline-block; padding-left:100%; animation:scroll 45s linear infinite; }
-.ticker:hover .ticker-track { animation-play-state:paused; }
-@keyframes scroll { to { transform:translateX(-100%); } }
-.tick { margin:0 26px; font-size:.82rem; color:#e2e8f0; }
-.up { color:#4ade80; } .dn { color:#f87171; } .fl { color:#94a3b8; }
+.gate-strip { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.gate-chip { padding:4px 10px; border-radius:8px; font-size:.78rem; font-weight:600; font-family:'JetBrains Mono',monospace; }
+.gate-pass { background:rgba(34,197,94,.18); border:1px solid rgba(34,197,94,.45); color:#86efac; }
+.gate-fail { background:rgba(239,68,68,.18); border:1px solid rgba(239,68,68,.45); color:#fca5a5; }
 div[data-testid="stPlotlyChart"] { border:1px solid rgba(148,163,184,.14); border-radius:14px; overflow:hidden; box-shadow:0 6px 26px rgba(0,0,0,.35); background:rgba(8,13,26,.5); }
 @media (prefers-reduced-motion:reduce) { * { animation:none !important; } }
 </style>""",
@@ -98,8 +96,8 @@ def get_trading_session(now: dt.datetime) -> str:
     return "Rollover / Pre-Asian"
 
 
-# ============================== DATA ==============================
-@st.cache_data(ttl=120)
+# ============================== DATA (60s LIVE CACHE) ==============================
+@st.cache_data(ttl=55)
 def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
     try:
         df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False, threads=False)
@@ -116,7 +114,7 @@ def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=55)
 def fetch_live_spot_basis() -> float | None:
     s, f = fetch_ohlcv("XAUUSD=X", "15m", "1d"), fetch_ohlcv("GC=F", "15m", "1d")
     if not s.empty and not f.empty:
@@ -124,7 +122,7 @@ def fetch_live_spot_basis() -> float | None:
     return None
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=55)
 def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
     d15 = fetch_ohlcv(ticker, "15m", "14d")
     d30 = fetch_ohlcv(ticker, "30m", "21d")
@@ -144,13 +142,13 @@ def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
     return {"15m": d15, "30m": d30, "1h": d1h, "4h": d4h}
 
 
-@st.cache_data(ttl=60)
-def fetch_td_timeframes(key: str) -> dict:
-    """Real-time XAU/USD from Twelve Data: one 15m call, resampled to 30m/1h/4h."""
+@st.cache_data(ttl=55)
+def fetch_td_timeframes(key: str, symbol: str = "XAU/USD") -> dict:
+    """Real-time series from Twelve Data: one 15m call, resampled to 30m/1h/4h."""
     out = {k: pd.DataFrame() for k in ("15m", "30m", "1h", "4h")}
     try:
         r = requests.get("https://api.twelvedata.com/time_series", timeout=15,
-                         params=dict(symbol="XAU/USD", interval="15min", outputsize=2500, timezone="UTC", order="ASC", apikey=key)).json()
+                         params=dict(symbol=symbol, interval="15min", outputsize=2500, timezone="UTC", order="ASC", apikey=key)).json()
         vals = r.get("values")
         if not vals:
             return out
@@ -172,24 +170,81 @@ def fetch_td_timeframes(key: str) -> dict:
     return out
 
 
+@st.cache_data(ttl=55)
+def fetch_dxy_realtime() -> dict:
+    """
+    Step 1 Primary Gate: Real-Time 15m DXY Trend Engine.
+    Evaluates 15-minute DXY candles using EMA 33 / EMA 200, intraday structure, and daily % change.
+    """
+    ny_tz = ZoneInfo("America/New_York")
+    df, used = pd.DataFrame(), "DX-Y.NYB"
+
+    if TD_KEY:
+        td_dxy = fetch_td_timeframes(TD_KEY, symbol="DXY")
+        if not td_dxy["15m"].empty:
+            df, used = td_dxy["15m"], "DXY (TD Live)"
+
+    if df.empty:
+        for t in ("DX-Y.NYB", "UUP"):
+            df = fetch_ohlcv(t, "15m", "5d")
+            if not df.empty and len(df) >= 35:
+                used = t
+                break
+
+    if df.empty or len(df) < 10:
+        return dict(ticker=used, price=None, chg_pct=0.0, trend="Unavailable", gold_impact="Neutral", structure="No Data", df=df)
+
+    last = float(df["Close"].iloc[-1])
+    ny_dates = df.index.tz_convert(ny_tz).date
+    daily_closes = df.groupby(ny_dates)["Close"].last()
+    prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
+    chg = (last - prev) / prev * 100 if prev else 0.0
+
+    # Use closed 15m bars for non-repainting DXY trend classification
+    w = df.iloc[:-1] if len(df) > 35 else df
+    e33 = float(w["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
+    e200 = float(w["Close"].ewm(span=200, adjust=False).mean().iloc[-1])
+    c_closed = float(w["Close"].iloc[-1])
+
+    h1, h0 = w["High"].iloc[-8:].max(), w["High"].iloc[-16:-8].max()
+    l1, l0 = w["Low"].iloc[-8:].min(), w["Low"].iloc[-16:-8].min()
+    bos_bull = h1 > h0 and l1 > l0
+    bos_bear = h1 < h0 and l1 < l0
+
+    dxy_score = 0
+    dxy_score += 2 if c_closed > e33 > e200 else (-2 if c_closed < e33 < e200 else (1 if c_closed > e33 else -1))
+    dxy_score += 1 if bos_bull else (-1 if bos_bear else 0)
+    dxy_score += 1 if chg >= 0.05 else (-1 if chg <= -0.05 else 0)
+
+    if dxy_score >= 2:
+        trend, impact = "Bullish", "Bearish for Gold"
+    elif dxy_score <= -2:
+        trend, impact = "Bearish", "Bullish for Gold"
+    else:
+        trend, impact = "Neutral", "Neutral"
+
+    struct_lbl = "HH/HL" if bos_bull else ("LH/LL" if bos_bear else "Range")
+    return dict(ticker=used, price=last, chg_pct=chg, trend=trend, gold_impact=impact, structure=struct_lbl, df=df)
+
+
 # name -> (tickers, gold impact if asset trend Bullish, if Bearish)
-MACRO = {
-    "DXY (US Dollar)": (["DX-Y.NYB", "UUP"], "Bearish for Gold", "Bullish for Gold"),
+OTHER_MACRO = {
     "S&P 500": (["^GSPC"], "Bearish (Risk-On)", "Bullish (Risk-Off)"),
     "US 10Y Yield": (["^TNX"], "Bearish for Gold", "Bullish for Gold"),
     "WTI Crude Oil": (["CL=F"], "Bullish (Inflation)", "Bearish (Disinflation)"),
 }
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=55)
 def fetch_macro_assets() -> dict:
     ny_tz = ZoneInfo("America/New_York")
-    res = {}
-    for name, (tickers, up_imp, dn_imp) in MACRO.items():
+    res = {"DXY (US Dollar)": fetch_dxy_realtime()}
+
+    for name, (tickers, up_imp, dn_imp) in OTHER_MACRO.items():
         df, used = pd.DataFrame(), tickers[0]
         for t in tickers:
-            df = fetch_ohlcv(t, "1h", "10d")
-            if not df.empty and len(df) >= 5:
+            df = fetch_ohlcv(t, "15m", "5d")
+            if not df.empty and len(df) >= 10:
                 used = t
                 break
         if df.empty:
@@ -202,11 +257,13 @@ def fetch_macro_assets() -> dict:
         prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
 
         chg = (last - prev) / prev * 100 if prev else 0.0
-        ema = float(df["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
+        w = df.iloc[:-1] if len(df) > 35 else df
+        ema = float(w["Close"].ewm(span=33, adjust=False).mean().iloc[-1])
+        c_closed = float(w["Close"].iloc[-1])
 
-        if chg >= 0.25 or (last > ema and chg > 0.03):
+        if chg >= 0.20 or (c_closed > ema and chg > 0.03):
             trend = "Bullish"
-        elif chg <= -0.25 or (last < ema and chg < -0.03):
+        elif chg <= -0.20 or (c_closed < ema and chg < -0.03):
             trend = "Bearish"
         else:
             trend = "Neutral"
@@ -296,7 +353,7 @@ def extract_nfp_from_calendar(cal: pd.DataFrame) -> tuple[float, float]:
     return f, (a if a is not None else f)
 
 
-# ============================== ANALYSIS (NON-REPAINTING + 5-PILLAR CONFIRMATION) ==============================
+# ============================== ANALYSIS (NON-REPAINTING + DXY-FIRST 5-PILLAR GATE) ==============================
 def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
     delta = s.diff()
     gain = delta.clip(lower=0).rolling(n).mean()
@@ -305,10 +362,6 @@ def compute_rsi(s: pd.Series, n: int = 14) -> pd.Series:
 
 
 def find_confirmed_swings(df: pd.DataFrame, order: int = 5, lookback: int = 120) -> tuple[float, float, pd.Timestamp, pd.Timestamp]:
-    """
-    Finds the nearest unbroken confirmed Resistance (above current close) and
-    Support (below current close) using non-repainting closed pivots.
-    """
     sub = df.tail(lookback)
     highs = sub["High"].values
     lows = sub["Low"].values
@@ -339,13 +392,6 @@ def find_confirmed_swings(df: pd.DataFrame, order: int = 5, lookback: int = 120)
 
 
 def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[dict]:
-    """
-    Detects Fair Value Gaps (Imbalance Zones) on confirmed closed bars and classifies each zone:
-      - OPEN: Price has not yet mitigated the imbalance.
-      - SWEPT: Price wicked beyond the far edge of the imbalance, then closed back inside/beyond (liquidity sweep).
-      - FILLED: Price closed completely through the imbalance zone (full mitigation).
-    Expires stale swept/filled imbalances (>30 bars) so only fresh pullback zones stay visible.
-    """
     if len(df) < 15:
         return []
 
@@ -359,7 +405,6 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
 
     zones = []
     for i in range(2, n):
-        # Bullish Imbalance (BISI): Candle[i].Low > Candle[i-2].High
         if lows[i] > highs[i - 2] and (lows[i] - highs[i - 2]) >= min_gap:
             top = float(lows[i])
             bottom = float(highs[i - 2])
@@ -392,7 +437,6 @@ def detect_imbalances(df: pd.DataFrame, atr: float, lookback: int = 90) -> list[
                 "event_ts": event_ts,
             })
 
-        # Bearish Imbalance (SIBI): Candle[i].High < Candle[i-2].Low
         elif highs[i] < lows[i - 2] and (lows[i - 2] - highs[i]) >= min_gap:
             top = float(lows[i - 2])
             bottom = float(highs[i])
@@ -437,7 +481,6 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
                     imbalances=[], fvg_summary="No Data", fvg_confluence=0,
                     buy_vol_pct=50.0, structure="Insufficient Data", df=pd.DataFrame())
 
-    # Closed candles only to prevent mid-bar repainting
     w = df.iloc[:-1].copy()
     w["EMA33"] = w["Close"].ewm(span=33, adjust=False).mean()
     w["EMA200"] = w["Close"].ewm(span=200, adjust=False).mean()
@@ -499,68 +542,88 @@ def analyze_timeframe(df: pd.DataFrame, tf: str, pivot_order: int = 5) -> dict:
 
 def compute_overall_prediction(tfr: dict, macro: dict, nfp_bias: str) -> dict:
     """
-    5-Pillar Strong Confirmation Engine:
-      1. Weighted Multi-Timeframe Score (4H, 1H, 30M, 15M) + Macro Drivers
-      2. HTF (1H) & Execution TF (15M) Directional Alignment
-      3. EMA 33 / EMA 200 Institutional Trend Filter on 15M
-      4. RSI Exhaustion Guardrail (48-74 for Longs, 26-52 for Shorts)
-      5. Intermarket Macro Agreement (DXY & US 10Y Yield must NOT oppose Gold; at least one must confirm)
+    DXY-First Unanimous 5-Pillar Confirmation Engine:
+      Pillar 1 (DXY FIRST GATE): Real-time 15m DXY must actively confirm Gold's direction (DXY Bearish -> Gold Buy; DXY Bullish -> Gold Sell).
+      Pillar 2 (10Y YIELD / MACRO): US 10Y Yield must NOT oppose Gold (and confirms or stays neutral).
+      Pillar 3 (MTF ALIGNMENT): 1H and 15M Gold timeframes must both agree directionally.
+      Pillar 4 (EMA 33 / 200 TREND): 15M Gold close must sit on the right side of both EMA 33 and EMA 200.
+      Pillar 5 (RSI + CONFIDENCE): 15M RSI must be in actionable pullback range (45-74 Buy / 26-55 Sell) with Confidence >= 72%.
     """
     weights = {"4h": 0.20, "1h": 0.30, "30m": 0.25, "15m": 0.25}
     tech = sum(tfr[k]["score"] * w for k, w in weights.items())
     sc = lambda name, pts: pts if "Bullish" in macro.get(name, {}).get("gold_impact", "") else (-pts if "Bearish" in macro.get(name, {}).get("gold_impact", "") else 0)
-    macro_score = sc("DXY (US Dollar)", 14) + sc("US 10Y Yield", 12) + sc("WTI Crude Oil", 6)
+    macro_score = sc("DXY (US Dollar)", 16) + sc("US 10Y Yield", 12) + sc("WTI Crude Oil", 6)
     nfp_score = 15 if ("RISE" in nfp_bias or "BULLISH" in nfp_bias) else (-15 if ("FALL" in nfp_bias or "BEARISH" in nfp_bias) else 0)
     raw = tech * 0.65 + (macro_score + nfp_score) * 0.80
     conf = min(98, max(20, int(abs(raw) + 35)))
+
+    dxy = macro.get("DXY (US Dollar)", {})
+    dxy_trend = dxy.get("trend", "Unavailable")
+    dxy_imp = dxy.get("gold_impact", "Neutral")
+    tnx_imp = macro.get("US 10Y Yield", {}).get("gold_impact", "Neutral")
 
     m15 = tfr["15m"]
     s1, s15 = tfr["1h"]["score"], m15["score"]
     c15, e33, e200, rsi15 = m15["close"], m15["ema33"], m15["ema200"], m15["rsi"]
 
-    ema_bull = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
-    ema_bear = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
-    rsi_ok_bull = (rsi15 is not None) and (48 <= rsi15 <= 74)
-    rsi_ok_bear = (rsi15 is not None) and (26 <= rsi15 <= 52)
+    # Pillar 1: DXY First Mandatory Gate
+    dxy_bull_gate = (dxy_trend == "Bearish")   # DXY Bearish -> Bullish for Gold
+    dxy_bear_gate = (dxy_trend == "Bullish")   # DXY Bullish -> Bearish for Gold
 
-    dxy_imp = macro.get("DXY (US Dollar)", {}).get("gold_impact", "Neutral")
-    tnx_imp = macro.get("US 10Y Yield", {}).get("gold_impact", "Neutral")
-    macro_bull_ok = ("Bearish" not in dxy_imp and "Bearish" not in tnx_imp) and ("Bullish" in dxy_imp or "Bullish" in tnx_imp)
-    macro_bear_ok = ("Bullish" not in dxy_imp and "Bullish" not in tnx_imp) and ("Bearish" in dxy_imp or "Bearish" in tnx_imp)
+    # Pillar 2: US 10Y Yield Agreement (must not oppose Gold)
+    yield_bull_ok = ("Bearish" not in tnx_imp)
+    yield_bear_ok = ("Bullish" not in tnx_imp)
 
-    bull_confirmed = (raw >= 38) and (s1 >= 25 and s15 >= 35) and ema_bull and rsi_ok_bull and macro_bull_ok and (conf >= 72)
-    bear_confirmed = (raw <= -38) and (s1 <= -25 and s15 <= -35) and ema_bear and rsi_ok_bear and macro_bear_ok and (conf >= 72)
+    # Pillar 3: Multi-Timeframe Alignment (1H & 15M)
+    mtf_bull_ok = (s1 >= 20 and s15 >= 30 and raw >= 35)
+    mtf_bear_ok = (s1 <= -20 and s15 <= -30 and raw <= -35)
 
-    if bull_confirmed:
-        sig, edge = "STRONG BULLISH", "5/5 CONFIRMED BUY BIAS"
-        act = "TECH + DXY/10Y MACRO ALIGNED • EXECUTE LONGS ON BULL FVG PULLBACK"
-    elif bear_confirmed:
-        sig, edge = "STRONG BEARISH", "5/5 CONFIRMED SELL BIAS"
-        act = "TECH + DXY/10Y MACRO ALIGNED • EXECUTE SHORTS ON BEAR FVG PULLBACK"
-    elif raw > 12:
-        sig, edge = "WAIT", "BUY BIAS (PENDING CONFIRMATION)"
-        if not macro_bull_ok:
-            act = f"MACRO CONFLICT (DXY: {dxy_imp} | 10Y: {tnx_imp}) • WAIT FOR ALIGNMENT"
+    # Pillar 4: 15M EMA 33 & EMA 200 Alignment
+    ema_bull_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 > e33 and c15 > e200)
+    ema_bear_ok = (c15 is not None and e33 is not None and e200 is not None) and (c15 < e33 and c15 < e200)
+
+    # Pillar 5: RSI Pullback Window & Confidence >= 72%
+    rsi_bull_ok = (rsi15 is not None) and (45 <= rsi15 <= 74) and (conf >= 72)
+    rsi_bear_ok = (rsi15 is not None) and (26 <= rsi15 <= 55) and (conf >= 72)
+
+    # Determine dominant direction to build transparent pillar checklist
+    is_bull_lean = raw >= 0
+    pillars = [
+        ("1. DXY 15m", dxy_bull_gate if is_bull_lean else dxy_bear_gate),
+        ("2. 10Y Yield", yield_bull_ok if is_bull_lean else yield_bear_ok),
+        ("3. 1H+15M MTF", mtf_bull_ok if is_bull_lean else mtf_bear_ok),
+        ("4. EMA 33/200", ema_bull_ok if is_bull_lean else ema_bear_ok),
+        ("5. RSI & Conf", rsi_bull_ok if is_bull_lean else rsi_bear_ok),
+    ]
+
+    if all(p[1] for p in pillars) and is_bull_lean:
+        sig, edge = "STRONG BULLISH", "5/5 UNANIMOUS BUY CONFIRMED"
+        act = f"DXY BEARISH ({dxy.get('price', 0):.2f}) + ALL 5 PILLARS AGREE • EXECUTE LONGS ON BULL FVG"
+    elif all(p[1] for p in pillars) and not is_bull_lean:
+        sig, edge = "STRONG BEARISH", "5/5 UNANIMOUS SELL CONFIRMED"
+        act = f"DXY BULLISH ({dxy.get('price', 0):.2f}) + ALL 5 PILLARS AGREE • EXECUTE SHORTS ON BEAR FVG"
+    elif is_bull_lean and raw > 10:
+        sig, edge = "WAIT", "BUY BIAS (WAITING FOR 5/5 AGREEMENT)"
+        if not dxy_bull_gate:
+            act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BEARISH"
         elif rsi15 is not None and rsi15 > 74:
             act = f"RSI OVERBOUGHT ({rsi15:.1f}) • WAIT FOR PULLBACK INTO BULL FVG"
-        elif not ema_bull:
-            act = "WAIT FOR 15M CLOSE ABOVE EMA 33 & EMA 200"
         else:
-            act = "WAIT FOR 1H & 15M CONFLUENCE SCORE >= 72%"
-    elif raw < -12:
-        sig, edge = "WAIT", "SELL BIAS (PENDING CONFIRMATION)"
-        if not macro_bear_ok:
-            act = f"MACRO CONFLICT (DXY: {dxy_imp} | 10Y: {tnx_imp}) • WAIT FOR ALIGNMENT"
+            missing = ", ".join(name for name, ok in pillars if not ok)
+            act = f"PENDING PILLARS: {missing}"
+    elif not is_bull_lean and raw < -10:
+        sig, edge = "WAIT", "SELL BIAS (WAITING FOR 5/5 AGREEMENT)"
+        if not dxy_bear_gate:
+            act = f"STEP 1 DXY GATE BLOCKED (DXY is {dxy_trend} → {dxy_imp}) • WAIT FOR DXY BULLISH"
         elif rsi15 is not None and rsi15 < 26:
             act = f"RSI OVERSOLD ({rsi15:.1f}) • WAIT FOR BOUNCE INTO BEAR FVG"
-        elif not ema_bear:
-            act = "WAIT FOR 15M CLOSE BELOW EMA 33 & EMA 200"
         else:
-            act = "WAIT FOR 1H & 15M CONFLUENCE SCORE >= 72%"
+            missing = ", ".join(name for name, ok in pillars if not ok)
+            act = f"PENDING PILLARS: {missing}"
     else:
-        sig, edge, act = "WAIT", "NEUTRAL", "CAPITAL PRESERVATION - NO CLEAR EDGE"
+        sig, edge, act = "WAIT", "NEUTRAL", f"DXY IS {dxy_trend.upper()} • NO UNANIMOUS EDGE"
 
-    return dict(signal=sig, edge=edge, action=act, confidence=conf)
+    return dict(signal=sig, edge=edge, action=act, confidence=conf, pillars=pillars)
 
 
 # ============================== CHARTS ==============================
@@ -598,14 +661,12 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
     fig.add_trace(go.Scatter(x=x, y=p["EMA33"], name="EMA 33", line=dict(color="#facc15", width=1.6)), row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=p["EMA200"], name="EMA 200", line=dict(color=C, width=1.8)), row=1, col=1)
 
-    # Unbroken Confirmed Resistance & Support Zones
     res_lvl, sup_lvl = res["resistance"], res["support"]
     fig.add_hrect(y0=res_lvl - z, y1=res_lvl + z, fillcolor="rgba(239,68,68,0.14)", line=dict(color="rgba(239,68,68,0.45)", width=1), row=1, col=1,
                   annotation_text=f"RESISTANCE ({res_lvl:,.2f})", annotation_position="top left", annotation_font=dict(size=11, color="#f87171"))
     fig.add_hrect(y0=sup_lvl - z, y1=sup_lvl + z, fillcolor="rgba(34,197,94,0.14)", line=dict(color="rgba(34,197,94,0.45)", width=1), row=1, col=1,
                   annotation_text=f"SUPPORT ({sup_lvl:,.2f})", annotation_position="bottom left", annotation_font=dict(size=11, color="#4ade80"))
 
-    # Imbalance (FVG) Zones for Pullback with Sweep / Fill Detection
     for fvg in res.get("imbalances", []):
         is_bull = fvg["type"] == "BULL_FVG"
         status = fvg["status"]
@@ -624,7 +685,7 @@ def make_tf_chart(res: dict, height: int = 520) -> go.Figure:
             line_c = "#c084fc"
             dash_style = "dash"
             tag_txt = f"{'BULL' if is_bull else 'BEAR'} FVG • ⚡ SWEPT ({fvg['mid']:,.2f})"
-        else:  # FILLED
+        else:
             fill_c = "rgba(148,163,184,0.08)"
             line_c = "rgba(148,163,184,0.45)"
             dash_style = "dot"
@@ -734,7 +795,9 @@ live_basis = fetch_live_spot_basis()
 
 with st.sidebar:
     st.title("⚡ Desk Controls")
-    st.caption("EMA 33/200 • 5-Pillar Confirmation • FVG Sweep/Fill")
+    st.caption("DXY-First Gate • 5/5 Unanimous Agreement • Auto 60s")
+    auto_refresh = st.toggle("🟢 Auto-Refresh Live Desk (60s)", value=True,
+                             help="Automatically refreshes DXY, XAUUSD, signals, and charts every 60 seconds.")
     gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
@@ -747,7 +810,7 @@ with st.sidebar:
     active_offset = (live_basis or 0.0) if (gold_source == "GC=F" and auto_sync) else manual_offset
     pivot_order = st.slider("S/R Pivot Confirmation Bars (Left/Right)", min_value=3, max_value=12, value=5,
                             help="Higher values lock onto major structural Support/Resistance swings; lower values react faster to intraday pivots.")
-    if st.button("🔄 Refresh All Live Data", use_container_width=True):
+    if st.button("🔄 Refresh Now", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
     st.divider()
@@ -765,10 +828,12 @@ with st.sidebar:
         nfp_bias = "NFP STRONG → GOLD FALL (BEARISH)"
     st.info(f"**NFP Bias:** {nfp_bias}")
 
-# ============================== LOAD ==============================
-now = dt.datetime.now(MYT)
-try:
-    with st.spinner("Syncing XAUUSD, macro assets & US economic data..."):
+
+# ============================== AUTO-REFRESHING LIVE DESK ==============================
+@st.fragment(run_every=60 if auto_refresh else None)
+def render_live_desk():
+    now = dt.datetime.now(MYT)
+    try:
         feed_used = gold_source
         if gold_source == TD_LABEL:
             tf_raw = fetch_td_timeframes(TD_KEY)
@@ -779,129 +844,141 @@ try:
             alt_raw = fetch_xauusd_timeframes(alt, 0.0)
             if not alt_raw["15m"].empty:
                 tf_raw, feed_used = alt_raw, alt
-                st.warning(f"{gold_source} returned no data, so the app switched to {alt}. "
-                           "XAUUSD=X often has no intraday data; GC=F is the more reliable feed.")
+                st.warning(f"{gold_source} returned no data, so the app switched to {alt}.")
             else:
-                st.warning("Yahoo Finance returned no gold data for either feed. Click Refresh in a minute; the feed may be rate-limiting.")
+                st.warning("Yahoo Finance returned no gold data for either feed. Retrying automatically on next 60s cycle.")
         tfa = {k: analyze_timeframe(v, k, pivot_order=pivot_order) for k, v in tf_raw.items()}
         macro = fetch_macro_assets()
         fred = fetch_us_macro_fred()
         overall = compute_overall_prediction(tfa, macro, nfp_bias)
-except Exception as e:
-    st.error(f"Data load failed: {e}")
-    st.stop()
+    except Exception as e:
+        st.error(f"Data load failed: {e}")
+        return
 
-# ============================== HEADER + BANNER ==============================
-offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
-st.markdown(
-    f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
-    f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • EMA 33/200 • 5-Pillar Macro + Tech Confirmation • 12-Hour MYT</div></div>'
-    f'<div><span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M %p MYT")}</span><span class="hud-pill">⚡ {get_trading_session(now)}</span>'
-    f'<span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
-    unsafe_allow_html=True,
-)
+    dxy_info = macro.get("DXY (US Dollar)", {})
+    dxy_p = f"{dxy_info['price']:.2f}" if dxy_info.get("price") is not None else "N/A"
+    dxy_pill = f'<span class="hud-pill">💵 DXY 15m: {dxy_p} ({dxy_info.get("trend", "N/A").upper()})</span>'
 
-sig = overall["signal"]
-cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
-barc = G if "BULLISH" in sig else (R if "BEARISH" in sig else A)
-gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
-gp = f"${gold_price:,.2f}" if gold_price else "N/A"
-st.markdown(
-    f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-    f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (5-PILLAR CONFIRMED)</div>'
-    f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
-    f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div></div>'
-    f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
-    f'<div class="mono" style="font-size:2rem;font-weight:700;">{gp}</div>'
-    f'<div style="font-size:.92rem;margin-top:2px;">Confidence: <b>{overall["confidence"]}%</b></div>'
-    f'<div class="conf-bar-bg"><div style="width:{overall["confidence"]}%;height:100%;background:{barc};border-radius:999px;"></div></div></div></div></div>',
-    unsafe_allow_html=True,
-)
+    # ============================== HEADER + BANNER ==============================
+    offset_pill = f'<span class="hud-pill">Offset {active_offset:+.2f}</span>' if active_offset else ""
+    live_badge = '<span class="hud-pill"><span class="live-dot"></span>AUTO 60s</span>' if auto_refresh else '<span class="hud-pill">⏸ PAUSED</span>'
+    st.markdown(
+        f'<div class="hud-header"><div><div class="hud-title">🥇 XAUUSD QUANT &amp; MACRO HUD</div>'
+        f'<div style="font-size:.84rem;color:#94a3b8;margin-top:2px;">Institutional Intraday Desk • Real-Time DXY Gate • 5/5 Unanimous Confirmation</div></div>'
+        f'<div>{live_badge}{dxy_pill}<span class="hud-pill">🕒 {now.strftime("%Y-%m-%d %I:%M:%S %p MYT")}</span>'
+        f'<span class="hud-pill">⚡ {get_trading_session(now)}</span><span class="hud-pill">📡 {feed_used}</span>{offset_pill}</div></div>',
+        unsafe_allow_html=True,
+    )
 
-st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
-tf_pick = st.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
-st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
+    sig = overall["signal"]
+    cls = "signal-bull" if "BULLISH" in sig else ("signal-bear" if "BEARISH" in sig else "signal-wait")
+    barc = G if "BULLISH" in sig else (R if "BEARISH" in sig else A)
+    gold_price = float(tf_raw["15m"]["Close"].iloc[-1]) if not tf_raw["15m"].empty else None
+    gp = f"${gold_price:,.2f}" if gold_price else "N/A"
 
-g1, g2 = st.columns([1, 1.5])
-g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
-g2.plotly_chart(mtf_heatmap(tfa), use_container_width=True, config=NOBAR)
+    pillar_chips = "".join(
+        f'<span class="gate-chip {"gate-pass" if ok else "gate-fail"}">{"✓" if ok else "✗"} {label}</span>'
+        for label, ok in overall.get("pillars", [])
+    )
 
-# ============================== INTERMARKET ==============================
-st.markdown('<div class="section-title">🌍 Intermarket Drivers: DXY • S&amp;P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
-st.caption("These cards use Yahoo Finance data (delayed). The live tape and chart above are real-time.")
-for col, (name, info) in zip(st.columns(4), macro.items()):
-    chg = info["chg_pct"]
-    bc = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
-    ar = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
-    pv = f"{info['price']:,.2f}" if info["price"] is not None else "N/A"
-    with col:
-        st.markdown(
-            f'<div class="glass-card"><div class="card-label">{name} ({info["ticker"]})</div><div class="card-price">{pv}</div>'
-            f'<span class="badge {bc}">{ar} {chg:+.2f}%</span>'
-            f'<div class="impact-line">Trend: <b>{info["trend"]}</b> → <b>{info["gold_impact"]}</b></div></div>',
-            unsafe_allow_html=True,
-        )
-        st.plotly_chart(sparkline(info["df"], chg), use_container_width=True, config=NOBAR)
+    st.markdown(
+        f'<div class="{cls}"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
+        f'<div><div style="font-size:.82rem;letter-spacing:1.2px;opacity:.8;font-weight:700;">AI TREND PREDICTION ENGINE (DXY-FIRST • ALL 5 MUST AGREE)</div>'
+        f'<div style="font-size:2.2rem;font-weight:900;">{sig}</div>'
+        f'<div style="font-size:.98rem;margin-top:4px;opacity:.95;"><b>Directional Edge:</b> {overall["edge"]} &nbsp;•&nbsp; <b>Next Action:</b> {overall["action"]}</div>'
+        f'<div class="gate-strip">{pillar_chips}</div></div>'
+        f'<div style="text-align:right;"><div style="font-size:.82rem;letter-spacing:1px;opacity:.8;font-weight:700;">LIVE XAUUSD</div>'
+        f'<div class="mono" style="font-size:2rem;font-weight:700;">{gp}</div>'
+        f'<div style="font-size:.92rem;margin-top:2px;">Confidence: <b>{overall["confidence"]}%</b></div>'
+        f'<div class="conf-bar-bg"><div style="width:{overall["confidence"]}%;height:100%;background:{barc};border-radius:999px;"></div></div></div></div></div>',
+        unsafe_allow_html=True,
+    )
 
-# ============================== US MACRO ==============================
-st.markdown('<div class="section-title">🇺🇸 US Macro Desk: NFP Forecast &amp; Economics (GDP • PCE • NFP)</div>', unsafe_allow_html=True)
-nfp, unr, gdp, pce, cpce = (fred.get(k, {}) for k in ("NFP", "UNRATE", "GDP", "PCE", "CORE_PCE"))
+    st.markdown('<div class="section-title">📈 Main Chart</div>', unsafe_allow_html=True)
+    tf_pick = st.radio("Timeframe", ["15m", "30m", "1h", "4h"], horizontal=True, key="tf_pick")
+    st.plotly_chart(make_tf_chart(tfa[tf_pick], 780), use_container_width=True)
 
+    g1, g2 = st.columns([1, 1.5])
+    g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
+    g2.plotly_chart(mtf_heatmap(tfa), use_container_width=True, config=NOBAR)
 
-def mcard(label, main, sub):
-    return f'<div class="glass-card"><div class="card-label">{label}</div><div class="card-price">{main}</div><span class="badge badge-flat">{sub}</span></div>'
+    # ============================== INTERMARKET ==============================
+    st.markdown('<div class="section-title">🌍 Intermarket Drivers (15m Real-Time Gate): DXY • S&amp;P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
+    st.caption("DXY is tracked on 15-minute intraday candles (EMA 33/200 + BOS structure) as Gate #1 every 60 seconds.")
+    for col, (name, info) in zip(st.columns(4), macro.items()):
+        chg = info["chg_pct"]
+        bc = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
+        ar = "▲" if chg > 0.02 else ("▼" if chg < -0.02 else "•")
+        pv = f"{info['price']:,.2f}" if info["price"] is not None else "N/A"
+        extra = f" • {info['structure']}" if name == "DXY (US Dollar)" and info.get("structure") else ""
+        with col:
+            st.markdown(
+                f'<div class="glass-card"><div class="card-label">{name} ({info["ticker"]}{extra})</div><div class="card-price">{pv}</div>'
+                f'<span class="badge {bc}">{ar} {chg:+.2f}%</span>'
+                f'<div class="impact-line">Trend: <b>{info["trend"]}</b> → <b>{info["gold_impact"]}</b></div></div>',
+                unsafe_allow_html=True,
+            )
+            st.plotly_chart(sparkline(info["df"], chg), use_container_width=True, config=NOBAR)
 
+    # ============================== US MACRO ==============================
+    st.markdown('<div class="section-title">🇺🇸 US Macro Desk: NFP Forecast &amp; Economics (GDP • PCE • NFP)</div>', unsafe_allow_html=True)
+    nfp, unr, gdp, pce, cpce = (fred.get(k, {}) for k in ("NFP", "UNRATE", "GDP", "PCE", "CORE_PCE"))
 
-def prev_txt(d, f):
-    return f"Prev: {f.format(d['previous'])}" if d and d.get("previous") is not None else "Prev: N/A"
+    def mcard(label, main, sub):
+        return f'<div class="glass-card"><div class="card-label">{label}</div><div class="card-price">{main}</div><span class="badge badge-flat">{sub}</span></div>'
 
+    def prev_txt(d, f):
+        return f"Prev: {f.format(d['previous'])}" if d and d.get("previous") is not None else "Prev: N/A"
 
-left, right = st.columns([1.05, 1.45])
-with left:
-    st.markdown("##### 📌 NFP Playbook & Latest Release")
-    st.success("**NFP WEAK** (Actual < Forecast) → **GOLD RISE (Bullish XAUUSD)**")
-    st.error("**NFP STRONG** (Actual > Forecast) → **GOLD FALL (Bearish XAUUSD)**")
-    m1, m2 = st.columns(2)
-    m1.markdown(mcard("US NFP (PAYEMS Change)", f"{nfp['latest']:+,.0f}K" if nfp else "N/A", prev_txt(nfp, "{:+,.0f}K"))
-                + mcard("US Real GDP (QoQ Ann.)", f"{gdp['latest']:.1f}%" if gdp else "N/A", prev_txt(gdp, "{:.1f}%")), unsafe_allow_html=True)
-    m2.markdown(mcard("US Unemployment Rate", f"{unr['latest']:.1f}%" if unr else "N/A", prev_txt(unr, "{:.1f}%"))
-                + mcard("US Core PCE Inflation", f"{cpce['yoy']:.2f}% YoY" if cpce else "N/A", f"{cpce['mom']:+.2f}% MoM" if cpce else "N/A"), unsafe_allow_html=True)
-    if pce:
-        st.caption(f"Headline PCE: **{pce['yoy']:.2f}% YoY** ({pce['mom']:+.2f}% MoM) • FRED updated: {nfp.get('date', 'N/A')} (NFP), {gdp.get('date', 'N/A')} (GDP), {pce['date']} (PCE)")
-with right:
-    st.markdown("##### 🗓️ Live US Economic Calendar (12-Hour MYT)")
-    if not econ_cal.empty:
-        st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=345)
+    left, right = st.columns([1.05, 1.45])
+    with left:
+        st.markdown("##### 📌 NFP Playbook & Latest Release")
+        st.success("**NFP WEAK** (Actual < Forecast) → **GOLD RISE (Bullish XAUUSD)**")
+        st.error("**NFP STRONG** (Actual > Forecast) → **GOLD FALL (Bearish XAUUSD)**")
+        m1, m2 = st.columns(2)
+        m1.markdown(mcard("US NFP (PAYEMS Change)", f"{nfp['latest']:+,.0f}K" if nfp else "N/A", prev_txt(nfp, "{:+,.0f}K"))
+                    + mcard("US Real GDP (QoQ Ann.)", f"{gdp['latest']:.1f}%" if gdp else "N/A", prev_txt(gdp, "{:.1f}%")), unsafe_allow_html=True)
+        m2.markdown(mcard("US Unemployment Rate", f"{unr['latest']:.1f}%" if unr else "N/A", prev_txt(unr, "{:.1f}%"))
+                    + mcard("US Core PCE Inflation", f"{cpce['yoy']:.2f}% YoY" if cpce else "N/A", f"{cpce['mom']:+.2f}% MoM" if cpce else "N/A"), unsafe_allow_html=True)
+        if pce:
+            st.caption(f"Headline PCE: **{pce['yoy']:.2f}% YoY** ({pce['mom']:+.2f}% MoM) • FRED updated: {nfp.get('date', 'N/A')} (NFP), {gdp.get('date', 'N/A')} (GDP), {pce['date']} (PCE)")
+    with right:
+        st.markdown("##### 🗓️ Live US Economic Calendar (12-Hour MYT)")
+        if not econ_cal.empty:
+            st.dataframe(econ_cal, use_container_width=True, hide_index=True, height=345)
+        else:
+            st.warning("Public weekly calendar feed unavailable or rate-limited. FRED data on the left remains live.")
+
+    st.markdown("##### 📈 US Macro Trend Charts")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.plotly_chart(make_macro_chart(nfp.get("series"), f"US NFP Monthly Change • {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change", "Jobs (K)", "bar"), use_container_width=True, config=NOBAR)
+        st.plotly_chart(make_macro_chart(unr.get("series"), f"US Unemployment Rate • {unr['latest']:.1f}%" if unr else "US Unemployment Rate", "%", "line"), use_container_width=True, config=NOBAR)
+    with c2:
+        st.plotly_chart(make_macro_chart(gdp.get("series"), f"US Real GDP Growth (QoQ Ann.) • {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth", "GDP %", "bar"), use_container_width=True, config=NOBAR)
+        st.plotly_chart(make_macro_chart(cpce.get("series"), f"US Core PCE (YoY) • {cpce['yoy']:.2f}%" if cpce else "US Core PCE", "%", "line", "#facc15", 2.0, "Fed Target 2.0%"), use_container_width=True, config=NOBAR)
+
+    # ============================== MULTI-TIMEFRAME ==============================
+    st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
+    rows = []
+    for t in ["4h", "1h", "30m", "15m"]:
+        r = tfa[t]
+        rows.append({"Timeframe": t.upper(), "Prediction": r["bias"], "Structure": r["structure"], "Imbalance (FVG)": r["fvg_summary"],
+                     "RSI (14)": f"{r['rsi']:.1f}" if r["rsi"] is not None else "N/A",
+                     "Buy Vol %": f"{r['buy_vol_pct']:.1f}%", "Resistance": f"{r['resistance']:.2f}" if r["resistance"] is not None else "N/A",
+                     "Support": f"{r['support']:.2f}" if r["support"] is not None else "N/A"})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    if st.radio("Chart Layout", ["Grid (all 4)", "Tabs"], horizontal=True, key="chart_layout") == "Grid (all 4)":
+        a, b = st.columns(2)
+        for col, tf in ((a, "15m"), (b, "30m"), (a, "1h"), (b, "4h")):
+            col.plotly_chart(make_tf_chart(tfa[tf], 460), use_container_width=True)
     else:
-        st.warning("Public weekly calendar feed unavailable or rate-limited. FRED data on the left remains live.")
+        for tab, tf in zip(st.tabs(["15m Setup", "30m Structure", "1h Directional Bias", "4h Market Context"]), ["15m", "30m", "1h", "4h"]):
+            with tab:
+                st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
 
-st.markdown("##### 📈 US Macro Trend Charts")
-c1, c2 = st.columns(2)
-with c1:
-    st.plotly_chart(make_macro_chart(nfp.get("series"), f"US NFP Monthly Change • {nfp['latest']:+,.0f}K" if nfp else "US NFP Monthly Change", "Jobs (K)", "bar"), use_container_width=True, config=NOBAR)
-    st.plotly_chart(make_macro_chart(unr.get("series"), f"US Unemployment Rate • {unr['latest']:.1f}%" if unr else "US Unemployment Rate", "%", "line"), use_container_width=True, config=NOBAR)
-with c2:
-    st.plotly_chart(make_macro_chart(gdp.get("series"), f"US Real GDP Growth (QoQ Ann.) • {gdp['latest']:.1f}%" if gdp else "US Real GDP Growth", "GDP %", "bar"), use_container_width=True, config=NOBAR)
-    st.plotly_chart(make_macro_chart(cpce.get("series"), f"US Core PCE (YoY) • {cpce['yoy']:.2f}%" if cpce else "US Core PCE", "%", "line", "#facc15", 2.0, "Fed Target 2.0%"), use_container_width=True, config=NOBAR)
+    st.caption("For educational use only. Not financial advice. Data: Yahoo Finance, Twelve Data, FRED, ForexFactory public feed.")
 
-# ============================== MULTI-TIMEFRAME ==============================
-st.markdown('<div class="section-title">📊 XAUUSD Multi-Timeframe Charts (15m / 30m / 1h / 4h)</div>', unsafe_allow_html=True)
-rows = []
-for t in ["4h", "1h", "30m", "15m"]:
-    r = tfa[t]
-    rows.append({"Timeframe": t.upper(), "Prediction": r["bias"], "Structure": r["structure"], "Imbalance (FVG)": r["fvg_summary"],
-                 "RSI (14)": f"{r['rsi']:.1f}" if r["rsi"] is not None else "N/A",
-                 "Buy Vol %": f"{r['buy_vol_pct']:.1f}%", "Resistance": f"{r['resistance']:.2f}" if r["resistance"] is not None else "N/A",
-                 "Support": f"{r['support']:.2f}" if r["support"] is not None else "N/A"})
-st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-if st.radio("Chart Layout", ["Grid (all 4)", "Tabs"], horizontal=True) == "Grid (all 4)":
-    a, b = st.columns(2)
-    for col, tf in ((a, "15m"), (b, "30m"), (a, "1h"), (b, "4h")):
-        col.plotly_chart(make_tf_chart(tfa[tf], 460), use_container_width=True)
-else:
-    for tab, tf in zip(st.tabs(["15m Setup", "30m Structure", "1h Directional Bias", "4h Market Context"]), ["15m", "30m", "1h", "4h"]):
-        with tab:
-            st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
-
-st.caption("For educational use only. Not financial advice. Data: Yahoo Finance, FRED, ForexFactory public feed.")
+render_live_desk()
