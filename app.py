@@ -183,6 +183,7 @@ MACRO = {
 
 @st.cache_data(ttl=120)
 def fetch_macro_assets() -> dict:
+    ny_tz = ZoneInfo("America/New_York")
     res = {}
     for name, (tickers, up_imp, dn_imp) in MACRO.items():
         df, used = pd.DataFrame(), tickers[0]
@@ -194,8 +195,14 @@ def fetch_macro_assets() -> dict:
         if df.empty:
             res[name] = dict(ticker=used, price=None, chg_pct=0.0, trend="Unavailable", gold_impact="Neutral", df=df)
             continue
+
         last = float(df["Close"].iloc[-1])
-        prev = float(df["Close"].iloc[-24]) if len(df) >= 24 else float(df["Close"].iloc[0])
+
+        # Group by US trading date so stocks/yields (^GSPC, ^TNX) compare against yesterday's real close
+        ny_dates = df.index.tz_convert(ny_tz).date
+        daily_closes = df.groupby(ny_dates)["Close"].last()
+        prev = float(daily_closes.iloc[-2]) if len(daily_closes) >= 2 else float(df["Close"].iloc[0])
+
         chg = (last - prev) / prev * 100 if prev else 0.0
         ema = df["Close"].ewm(span=33, adjust=False).mean().iloc[-1]
         trend = "Bullish" if last > ema and chg > 0.05 else ("Bearish" if last < ema and chg < -0.05 else "Neutral")
