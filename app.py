@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import time
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -10,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
 
@@ -25,6 +25,13 @@ NOBAR = {"displayModeBar": False}
 def rgba(hex_color: str, a: float) -> str:
     h = hex_color.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+try:
+    TD_KEY = str(st.secrets.get("TWELVEDATA_KEY", "")).strip()
+except Exception:
+    TD_KEY = ""
+TD_LABEL = "XAU/USD (Twelve Data live)"
+GOLD_OPTIONS = ([TD_LABEL] if TD_KEY else []) + ["GC=F", "XAUUSD=X"]
 
 # ============================== STYLING ==============================
 st.markdown(
@@ -135,6 +142,34 @@ def fetch_xauusd_timeframes(ticker: str, offset: float = 0.0) -> dict:
     if not d1h.empty:
         d4h = d1h.resample("4h").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Open", "High", "Low", "Close"])
     return {"15m": d15, "30m": d30, "1h": d1h, "4h": d4h}
+
+
+@st.cache_data(ttl=60)
+def fetch_td_timeframes(key: str) -> dict:
+    """Real-time XAU/USD from Twelve Data: one 15m call, resampled to 30m/1h/4h."""
+    out = {k: pd.DataFrame() for k in ("15m", "30m", "1h", "4h")}
+    try:
+        r = requests.get("https://api.twelvedata.com/time_series", timeout=15,
+                         params=dict(symbol="XAU/USD", interval="15min", outputsize=1500, timezone="UTC", order="ASC", apikey=key)).json()
+        vals = r.get("values")
+        if not vals:
+            return out
+        df = pd.DataFrame(vals)
+        df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+        df = df.set_index("datetime").sort_index()
+        for c in ("open", "high", "low", "close"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df["Volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0) if "volume" in df else 0.0
+        df = df.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close"})[["Open", "High", "Low", "Close", "Volume"]]
+        df = df.dropna(subset=["Open", "High", "Low", "Close"])
+        df.index = df.index.tz_convert(MYT)
+    except Exception:
+        return out
+    agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+    out["15m"] = df
+    for k, rule in (("30m", "30min"), ("1h", "1h"), ("4h", "4h")):
+        out[k] = df.resample(rule).agg(agg).dropna(subset=["Open", "High", "Low", "Close"])
+    return out
 
 
 # name -> (tickers, gold impact if asset trend Bullish, if Bearish)
@@ -427,7 +462,7 @@ live_basis = fetch_live_spot_basis()
 with st.sidebar:
     st.title("⚡ Desk Controls")
     st.caption("100% Open-Source • Zero API Keys")
-    gold_source = st.selectbox("Gold Feed (Yahoo Finance)", ["GC=F", "XAUUSD=X"], index=0,
+    gold_source = st.selectbox("Gold Feed", GOLD_OPTIONS, index=0,
                                help="GC=F (futures) is the reliable feed. XAUUSD=X often returns no intraday data on Yahoo, and the app then falls back to GC=F.")
     auto_sync, manual_offset = False, 0.0
     if gold_source == "GC=F":
@@ -440,8 +475,6 @@ with st.sidebar:
     if st.button("🔄 Refresh All Live Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
-    auto_refresh = st.checkbox("⏱️ Auto-refresh", value=True, help="Reloads live data automatically. Feeds cache for 2 minutes, so 2 min is the fastest useful interval.")
-    refresh_min = st.select_slider("Refresh every (min)", options=[2, 5, 10], value=2, disabled=not auto_refresh)
     st.divider()
     st.subheader("📅 NFP Forecast Simulator")
     st.caption("Rule: NFP Weak → Gold Rise | NFP Strong → Gold Fall")
@@ -462,13 +495,16 @@ now = dt.datetime.now(MYT)
 try:
     with st.spinner("Syncing XAUUSD, macro assets & US economic data..."):
         feed_used = gold_source
-        tf_raw = fetch_xauusd_timeframes(gold_source, active_offset)
+        if gold_source == TD_LABEL:
+            tf_raw = fetch_td_timeframes(TD_KEY)
+        else:
+            tf_raw = fetch_xauusd_timeframes(gold_source, active_offset)
         if tf_raw["15m"].empty:
             alt = "XAUUSD=X" if gold_source == "GC=F" else "GC=F"
             alt_raw = fetch_xauusd_timeframes(alt, 0.0)
             if not alt_raw["15m"].empty:
                 tf_raw, feed_used = alt_raw, alt
-                st.warning(f"{gold_source} returned no data from Yahoo Finance, so the app switched to {alt}. "
+                st.warning(f"{gold_source} returned no data, so the app switched to {alt}. "
                            "XAUUSD=X often has no intraday data; GC=F is the more reliable feed.")
             else:
                 st.warning("Yahoo Finance returned no gold data for either feed. Click Refresh in a minute; the feed may be rate-limiting.")
@@ -508,6 +544,18 @@ st.markdown(
 )
 
 
+
+TV_TAPE = """<div class="tradingview-widget-container"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-ticker-tape.js" async>
+{"symbols":[{"proName":"OANDA:XAUUSD","title":"Gold"},{"proName":"TVC:DXY","title":"DXY"},{"proName":"SP:SPX","title":"S&P 500"},{"proName":"TVC:US10Y","title":"US 10Y"},{"proName":"TVC:USOIL","title":"WTI Oil"}],
+"colorTheme":"dark","isTransparent":true,"displayMode":"adaptive","locale":"en"}
+</script></div>"""
+TV_CHART = """<div class="tradingview-widget-container" style="height:100%;width:100%"><div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+{"autosize":true,"symbol":"OANDA:XAUUSD","interval":"15","timezone":"Asia/Kuala_Lumpur","theme":"dark","style":"1","locale":"en",
+"backgroundColor":"rgba(8,13,26,1)","allow_symbol_change":true,"hide_side_toolbar":false,"studies":["RSI@tv-basicstudies"],"support_host":"https://www.tradingview.com"}
+</script></div>"""
+
 # ticker tape
 def tick(label, price, chg):
     c = "up" if chg > 0.02 else ("dn" if chg < -0.02 else "fl")
@@ -516,7 +564,10 @@ def tick(label, price, chg):
 
 
 body = f'<span class="tick"><span class="live-dot"></span><b>XAUUSD</b> {gp}</span>' + "".join(tick(n.split(" (")[0], i["price"], i["chg_pct"]) for n, i in macro.items())
-st.markdown(f'<div class="ticker"><div class="ticker-track">{body}{body}</div></div>', unsafe_allow_html=True)
+components.html(TV_TAPE, height=76)
+
+with st.expander("📡 Live real-time chart (TradingView • OANDA:XAUUSD, MYT)", expanded=True):
+    components.html(TV_CHART, height=560)
 
 g1, g2 = st.columns([1, 1.5])
 g1.plotly_chart(confidence_gauge(overall), use_container_width=True, config=NOBAR)
@@ -524,6 +575,7 @@ g2.plotly_chart(mtf_heatmap(tfa), use_container_width=True, config=NOBAR)
 
 # ============================== INTERMARKET ==============================
 st.markdown('<div class="section-title">🌍 Intermarket Drivers: DXY • S&amp;P 500 • US 10Y Yield • WTI Oil</div>', unsafe_allow_html=True)
+st.caption("These cards use Yahoo Finance data (delayed). The live tape and chart above are real-time.")
 for col, (name, info) in zip(st.columns(4), macro.items()):
     chg = info["chg_pct"]
     bc = "badge-up" if chg > 0.02 else ("badge-down" if chg < -0.02 else "badge-flat")
@@ -599,8 +651,3 @@ else:
             st.plotly_chart(make_tf_chart(tfa[tf], 560), use_container_width=True)
 
 st.caption("For educational use only. Not financial advice. Data: Yahoo Finance, FRED, ForexFactory public feed.")
-
-if auto_refresh:
-    st.caption(f"⏱️ Auto-refreshing every {refresh_min} min • last update {now.strftime('%I:%M:%S %p')} MYT")
-    time.sleep(refresh_min * 60)
-    st.rerun()
